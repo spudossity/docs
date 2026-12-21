@@ -5,7 +5,7 @@
 - **Cloud:** Microsoft Azure (`eastus2`, personal subscription)
 - **IaC:** OpenTofu + Terragrunt (`spudossity/infra`)
 - **CI/CD & Releases:** GitHub Actions reusable workflows (`spudossity/actions`) + SemVer via `release-please`
-- **Planned Workload Layer:** Azure Kubernetes Service (AKS), Argo CD (GitOps), Microsoft Foundry (AI models)
+- **Compute & Workload Layer (Planned):** Azure Kubernetes Service (AKS, Free tier, single 8 GiB dev node with scheduled stop/start) + Argo CD (GitOps), pulling from `crspudossity` ([ADR 0002](decisions/0002-compute-aks-argocd.md)); Microsoft Foundry (AI models)
 
 ## Infrastructure Topology (`spudossity/infra`)
 
