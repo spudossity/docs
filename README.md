@@ -1,2 +1,21 @@
-# docs
-System architecture, infrastructure, CI/CD, and operational documentation for spudossity
+# spudossity/docs
+
+System architecture, infrastructure, CI/CD, and operational documentation for the `spudossity` organization.
+
+Maintained continuously by **Architect** (`spudossity-architect[bot]`) as changes ship across org repositories.
+
+## Repository Map
+
+| Repository | Visibility | Purpose | Latest Release |
+| --- | --- | --- | --- |
+| [`spudossity/.github`](https://github.com/spudossity/.github) | Public | Org-wide issue templates and cross-repo parent tracking issues | — |
+| [`spudossity/actions`](https://github.com/spudossity/actions) | Public | Reusable GitHub Actions workflows (`tofu-verify`, `tofu-deploy`, `release`) and `setup-iac` composite action | `v0.3.0` |
+| [`spudossity/infra`](https://github.com/spudossity/infra) | Public | Azure Infrastructure as Code (OpenTofu + Terragrunt) | `v0.3.0` |
+| [`spudossity/docs`](https://github.com/spudossity/docs) | Public | System documentation and Architecture Decision Records (ADRs) | — |
+
+## Contents
+
+- [Architecture Overview](architecture/overview.md) — Azure topology, Terragrunt layout, remote state, OIDC, CI/CD, and release model.
+- [Architecture Decision Records](architecture/decisions/) — Short numbered decisions (`NNNN-short-title.md`) capturing Context, Decision, and Consequences:
+  - [0001: Shared Cross-Environment Stack (`live/shared/`)](architecture/decisions/0001-shared-cross-env-stack.md)
+- [Dev Team Workflow](operations/dev-team-workflow.md) — Board flow, bot identities, SHA-pinning policy, and external review issue intake.
