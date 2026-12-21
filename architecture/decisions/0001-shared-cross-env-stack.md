@@ -12,7 +12,7 @@
 1. Introduce a dedicated `live/shared/` Terragrunt stack for cross-environment singleton resources, starting with `rg-infra-shared` and a single shared ACR (`crspudossity`, `Basic` SKU default, `admin_enabled = false`).
 2. Broaden `var.environment` validation in `modules/resource-group` and `modules/container-registry` to `["shared", "dev", "staging", "prod"]` so shared resources reuse the same modules and tag schema without special-casing.
 3. Keep `live/_envcommon/` strictly for multi-environment units (`resource-group.hcl`). Inline singleton units directly under `live/shared/<unit>/terragrunt.hcl` rather than maintaining single-caller `_envcommon` files.
-4. Keep `root.hcl` unchanged; state keys isolate automatically (`live/shared/<unit>/tofu.tfstate`), reusing `stspudossitytfstatedev` until separate state storage is warranted.
+4. Isolate state keys by path (`live/shared/<unit>/tofu.tfstate`). Initially reused `stspudossitytfstatedev`, then moved in [`spudossity/infra#22`](https://github.com/spudossity/infra/issues/22) (PR [`#23`](https://github.com/spudossity/infra/pull/23)) to dedicated per-environment state storage (`rg-tfstate-shared` / `stspudossitytfshared` / `tfstate`) resolved authoritatively from each unit's `live/<env>/env.hcl` in `root.hcl` so cross-env Terragrunt dependencies read the dependency's own storage account.
 5. Deploy `live/shared/` via `.github/workflows/deploy-shared.yml` backed by a dedicated GitHub `shared` environment and Entra federated credential (`repo:spudossity/infra:environment:shared`).
 
 ## Consequences

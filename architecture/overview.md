@@ -21,8 +21,8 @@ live/
 │   └── resource-group.hcl   # multi-environment unit definition
 ├── shared/                  # cross-environment singletons (spudossity/infra#10, PR #11)
 │   ├── env.hcl
-│   ├── resource-group/      # rg-infra-shared
-│   └── container-registry/  # crspudossity (shared ACR across all envs)
+│   ├── resource-group/      # rg-infra-shared (live)
+│   └── container-registry/  # crspudossity / crspudossity.azurecr.io (live, Basic SKU)
 └── dev/                     # per-environment stack
     ├── env.hcl
     └── resource-group/      # rg-infra-dev (live)
@@ -30,18 +30,21 @@ live/
 
 - **Boundary rule:** `live/_envcommon/` holds units instantiated across multiple environments (`resource-group`, future `aks`, networking). `live/shared/` holds cross-environment singletons (`container-registry`, future DNS zones, shared Key Vault).
 - **Cross-env consumption:** Per-environment stacks reference shared outputs via Terragrunt `dependency` blocks pointing to `../../shared/<unit>`.
-- **Current Azure state:** `rg-infra-dev` is live under `live/dev/resource-group/tofu.tfstate`. The legacy per-env `crspudossitydev` registry was destroyed cleanly via OpenTofu (`Deploy dev` run `50852869016`), and `live/shared/` (`rg-infra-shared`, `crspudossity`) is merged on `main` (PR `#11`), ready to apply once the `shared` GitHub Environment and Entra federated credential are configured.
+- **Current Azure state:** `rg-infra-shared` and `crspudossity` (`crspudossity.azurecr.io`, Basic SKU) are live in `eastus2` (`Deploy shared` run `50867401262`), and `rg-infra-dev` is live in `eastus2`. The legacy per-env `crspudossitydev` registry was destroyed cleanly via OpenTofu (`Deploy dev` run `50852869016`).
 
 ## Remote State & Azure OIDC
 
-- **State backend (`root.hcl`):** Azure Blob Storage (`azurerm` backend) using OIDC (`use_oidc = true`).
-  - Resource group: `rg-tfstate-dev`
-  - Storage account: `stspudossitytfstatedev`
-  - Container: `tfstate`
-  - Key pattern: `${path_relative_to_include()}/tofu.tfstate` (e.g., `live/dev/resource-group/tofu.tfstate`, `live/shared/container-registry/tofu.tfstate`)
-- **Authentication:** Passwordless GitHub Actions OIDC via an Azure Entra App Registration (`Contributor` on subscription, `Storage Blob Data Contributor` on `stspudossitytfstatedev`).
-  - Federated credentials are scoped per GitHub Environment: `repo:spudossity/infra:environment:<env>` (`dev` is live; `shared` is required before `Deploy shared` runs).
-  - Each GitHub Environment stores `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` (secrets) and `TF_STATE_RESOURCE_GROUP`, `TF_STATE_STORAGE_ACCOUNT` (variables). Caller workflows (`deploy-dev.yml`, `deploy-shared.yml`) pass those three secrets explicitly rather than using `secrets: inherit`.
+- **Per-environment state backend (`root.hcl` + `live/<env>/env.hcl`):** Azure Blob Storage (`azurerm` backend) using OIDC (`use_oidc = true`). `root.hcl` resolves `state_resource_group`, `state_storage_account`, and `state_container` (defaulting to `tfstate`) authoritatively from each unit's own `live/<env>/env.hcl` (`spudossity/infra#22`, PR `#23`), failing fast if an `env.hcl` is incomplete or invalid, and falling back to `TF_STATE_*` env vars only when `root.hcl` is evaluated without an `env.hcl`. This ensures cross-env Terragrunt `dependency` blocks (`../../shared/<unit>`) always read from the dependency's own storage account rather than the active workflow's env vars.
+  - Key pattern: `${path_relative_to_include()}/tofu.tfstate`
+
+| Environment | Resource Group | Storage Account | Container |
+| --- | --- | --- | --- |
+| `shared` | `rg-tfstate-shared` | `stspudossitytfshared` | `tfstate` |
+| `dev` | `rg-tfstate-dev` | `stspudossitytfstatedev` | `tfstate` |
+
+- **Authentication:** Passwordless GitHub Actions OIDC via an Azure Entra App Registration (`Contributor` on subscription, `Storage Blob Data Contributor` on `stspudossitytfstatedev` and `stspudossitytfshared`).
+  - Federated credentials are scoped per GitHub Environment (`dev` and `shared` are both live).
+  - Each GitHub Environment stores `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` (secrets) and `TF_STATE_RESOURCE_GROUP`, `TF_STATE_STORAGE_ACCOUNT` (variables, checked by `tofu-deploy.yml` preflight). Caller workflows (`deploy-dev.yml`, `deploy-shared.yml`) pass those three secrets explicitly rather than using `secrets: inherit`.
 
 ## CI/CD & Release Pipeline (`spudossity/actions`)
 
