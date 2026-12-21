@@ -1,6 +1,6 @@
 # ADR 0002: Dev Compute on AKS (Free Tier + Scheduled Stop/Start) with Argo CD
 
-- **Status:** Accepted ([`spudossity/infra#14`](https://github.com/spudossity/infra/issues/14))
+- **Status:** Accepted & Implemented ([`spudossity/infra#14`](https://github.com/spudossity/infra/issues/14), [`spudossity/.github#10`](https://github.com/spudossity/.github/issues/10); `spudossity/infra` PRs `#27`, `#28`, `#30`, `#32`; `spudossity/gitops` PRs `#2`, `#8`, `#9`, `#11`)
 - **Date:** 2026-12-21
 
 ## Context
@@ -29,8 +29,18 @@
    - **Non-HA Argo CD install** with unused optional components (Dex, notifications) disabled for single-user dev.
    - **Scheduled `az aks stop` / `az aks start` hygiene:** leave a 15–30 minute buffer between stop and start operations, expect a catch-up Argo CD sync burst on wake, avoid wildcard validating/mutating admission webhooks that can block cluster stop/drain, and perform application rollbacks via Git revert rather than imperative cluster edits.
 
+## Implementation Addendum (2026-12-21)
+
+Before shipping platform add-ons (Gatekeeper, OpenTelemetry observability, and workload deployments), `aks-infra-dev` and Argo CD were upgraded from the initial single-node non-HA baseline to a 3-node HA layout while keeping the Free-tier control plane, `ClusterIP`-only access, and weekday stop/start schedule:
+
+- **AKS (`spudossity/infra` PRs `#27`, `#28`, `#30`, `#32`; live apply run `50890376858`):**
+  - Rotated in place to **`3 × Standard_D2s_v5`** (`6 vCPU / 24 GiB` total), **`max_pods = 110`**, `64 GiB` Managed OS disk, Azure CNI Overlay + Cilium, outbound Static Public IP `172.206.26.122` (zone `1`), kubelet `AcrPull` on `crspudossity`.
+  - Weekday stop/start live in `.github/workflows/aks-schedule.yml` (`13:17 UTC` start / `23:23 UTC` stop, Mon–Fri).
+- **Argo CD HA (`spudossity/gitops` PRs `#2`, `#8`, `#9`, `#11`; live bootstrap run `50895018206`):**
+  - Bootstrapped chart `argo/argo-cd` `10.20.12` (`v3.6.7`) in HA mode: **13 pods** (`server` ×2, `repo-server` ×2, `applicationset` ×2, `controller` ×1, `redis-ha-server` ×3, `redis-ha-haproxy` ×3 with `maxSurge: 0, maxUnavailable: 1`), `ClusterIP`-only, `dex` and `notifications` disabled, self-managed via `root` app-of-apps.
+
 ## Consequences
 
-- **Positive:** Preserves full Kubernetes + Argo CD GitOps parity with the team's existing practices and supports Kubernetes-native workloads (CRDs, operators, Helm/Kustomize) without a later platform migration.
-- **Tradeoff:** Consumes `~$42–$55/mo` incremental (`~$47–$60/mo` with ACR) under weekday stop/start — including a `$26.70/mo` floor (`E6` disk) when idle — compared to `~$1–$5/mo` on ACA Consumption, leaving `~$90–$103/mo` of the `$150/mo` credit cap for Microsoft Foundry and other services.
-- **Operational scope:** Requires maintaining the AKS OpenTofu module, scheduled stop/start automation, Argo CD bootstrap/upgrades, ingress, and TLS certificates.
+- **Positive:** Preserves full Kubernetes + Argo CD GitOps parity with the team's existing practices, supports Kubernetes-native workloads (CRDs, operators, Helm/Kustomize) without a later platform migration, and gives headroom for HA Argo CD and upcoming platform add-ons across 3 nodes.
+- **Tradeoff:** Consumes more monthly Azure credit than the original single-node baseline (3 × `Standard_D2s_v5` VMs during weekday hours plus 3 Managed OS disks), partially offset by the weekday stop/start schedule and `ClusterIP`-only access (no extra ingress LoadBalancer/Public IP).
+- **Operational scope:** Requires maintaining the AKS OpenTofu module, scheduled stop/start automation, and self-managed Argo CD upgrades in `spudossity/gitops`.
