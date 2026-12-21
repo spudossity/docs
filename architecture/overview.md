@@ -34,7 +34,7 @@ live/
 
 ## Remote State & Azure OIDC
 
-- **State backend (`root.hcl`):** Azure Blob Storage (`azurerm` backend) using OIDC (`use_oidc = true`, `use_azuread_auth = true`).
+- **State backend (`root.hcl`):** Azure Blob Storage (`azurerm` backend) using OIDC (`use_oidc = true`).
   - Resource group: `rg-tfstate-dev`
   - Storage account: `stspudossitytfstatedev`
   - Container: `tfstate`
@@ -50,5 +50,5 @@ All workflow callers pin `spudossity/actions` and third-party actions to full co
 | Workflow | Trigger | Behavior |
 | --- | --- | --- |
 | `tofu-verify.yml` | PRs & pushes to `main` | Offline `tofu fmt`, `terragrunt hcl fmt/validate`, `tofu validate`, `tofu test` (mocked `azurerm` provider), `tflint --recursive`, `trivy config` (fails on `HIGH,CRITICAL`). |
-| `tofu-deploy.yml` | Push to `main` (`plan`) / manual `workflow_dispatch` (`plan`, `apply`, or single-unit `destroy` in `v0.3.0`) | Preflight skips `plan` cleanly if environment secrets/vars are unset; fails fast on `apply`/`destroy`. Runs `azure/login` + `terragrunt run --all` (or single-unit `destroy` when `target-unit` is provided). |
+| `tofu-deploy.yml` | Push to `main` (`plan`) / manual `workflow_dispatch` (`plan`, `apply`, or single-unit `destroy` in `v0.3.0`) | Preflight skips `plan` cleanly if environment secrets/vars are unset; fails fast on `apply`/`destroy`. Runs `azure/login` + `terragrunt run --all` (or single-unit `destroy` when `unit` is provided). |
 | `release.yml` | Push to `main` | `googleapis/release-please-action` opens and updates human-gated SemVer Release PRs and GitHub Releases. |
