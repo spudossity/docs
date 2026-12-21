@@ -1,0 +1,4 @@
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@3333333333333333333333333333333333333333  # v7.1.0

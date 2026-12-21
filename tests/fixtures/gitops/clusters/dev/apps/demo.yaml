@@ -1,0 +1,15 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo
+spec:
+  project: platform
+  sources:
+    - repoURL: https://example.invalid/charts
+      chart: demo
+      targetRevision: 1.2.3
+    - repoURL: https://example.invalid/gitops.git
+      targetRevision: main
+      ref: values
+  destination:
+    namespace: demo
