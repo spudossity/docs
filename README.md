@@ -18,4 +18,5 @@ Maintained continuously by **Architect** (`spudossity-architect[bot]`) as change
 - [Architecture Overview](architecture/overview.md) — Azure topology, Terragrunt layout, remote state, OIDC, CI/CD, and release model.
 - [Architecture Decision Records](architecture/decisions/) — Short numbered decisions (`NNNN-short-title.md`) capturing Context, Decision, and Consequences:
   - [0001: Shared Cross-Environment Stack (`live/shared/`)](architecture/decisions/0001-shared-cross-env-stack.md)
+  - [0002: Dev Compute on AKS + Argo CD](architecture/decisions/0002-compute-aks-argocd.md)
 - [Dev Team Workflow](operations/dev-team-workflow.md) — Board flow, bot identities, SHA-pinning policy, and external review issue intake.
