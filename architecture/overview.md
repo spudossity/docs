@@ -1,5 +1,7 @@
 # Architecture Overview
 
+Generated inventory tables (repos, Terragrunt units, modules, Argo CD apps, mirrored images, pinned actions): [inventory.md](inventory.md).
+
 ## Platform Stack
 
 - **Cloud:** Microsoft Azure (`eastus2`, personal subscription)

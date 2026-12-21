@@ -1,0 +1,6 @@
+registry: example.azurecr.io
+images:
+  - source: quay.io/b/b:2
+    target: mirror/quay.io/b/b:2
+  - source: quay.io/a/a:1
+    target: mirror/quay.io/a/a:1

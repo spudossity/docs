@@ -16,6 +16,7 @@ Maintained continuously by **Architect** (`spudossity-architect[bot]`) as change
 
 ## Contents
 
+- [System Inventory](architecture/inventory.md) — Auto-generated tables of repos and releases, Terragrunt units, OpenTofu modules, Argo CD apps, mirrored ACR images, and pinned workflow actions.
 - [Architecture Overview](architecture/overview.md) — Azure topology, Terragrunt layout, AKS + Argo CD HA GitOps, remote state, OIDC, CI/CD, and release model.
 - [Architecture Decision Records](architecture/decisions/) — Short numbered decisions (`NNNN-short-title.md`) capturing Context, Decision, and Consequences:
   - [0001: Shared Cross-Environment Stack (`live/shared/`)](architecture/decisions/0001-shared-cross-env-stack.md)

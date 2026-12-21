@@ -1,0 +1,11 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: root
+spec:
+  project: platform
+  source:
+    path: clusters/dev/apps
+    targetRevision: main
+  destination:
+    namespace: argocd

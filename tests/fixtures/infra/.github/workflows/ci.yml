@@ -1,0 +1,3 @@
+jobs:
+  a:
+    uses: spudossity/actions/.github/workflows/tofu-verify.yml@1111111111111111111111111111111111111111  # v0.1.0
