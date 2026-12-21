@@ -16,7 +16,7 @@
 - **AKS (Free tier, single dev node, scheduled stop/start) + Argo CD:**
   - `$0/mo` control plane (Free tier; Standard SLA is `$73/mo` and stays off).
   - **`$26.70–$39.82/mo` fixed floor even while stopped** (`az aks stop` pauses VM compute only; Standard Load Balancer `$18.25/mo`, Static Public IP `$3.65/mo`, and Managed OS Disk `$4.80/mo` for `E6` up to `$17.92/mo` for default `P10` bill 24/7).
-  - **`~$34–$55/mo` incremental** with scheduled stop/start (~180h/mo = 8h/weekday) on an 8 GiB node such as `Standard_B2ms` (`$0.0832/hr` = `$14.98/mo` @ 180h; `$60.74/mo` always-on), plus `~$5/mo` for existing ACR.
+  - **`~$42–$55/mo` incremental** with scheduled stop/start (~180h/mo = 8h/weekday) on an 8 GiB node such as `Standard_B2ms` (`$0.0832/hr` = `$14.98/mo` @ 180h; `$60.74/mo` always-on), plus `~$5/mo` for existing ACR.
 
 ## Decision
 
