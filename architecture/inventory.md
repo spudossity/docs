@@ -36,20 +36,33 @@ Mechanical inventory of the `spudossity` platform, generated from `infra`, `gito
 | AppProject | default | — | — | — |
 | AppProject | platform | — | `argocd`, `cert-manager`, `gatekeeper-system`, `observability`, `opentelemetry-operator-system` | — |
 | Application | argocd | `platform` | `argocd` | `argo-cd@10.20.12` |
-| Application | dev-gatekeeper | `platform` | `gatekeeper-system` | `apps/gatekeeper/overlays/dev@main` |
-| Application | dev-gatekeeper-policies | `platform` | `gatekeeper-system` | `apps/gatekeeper-policies/overlays/dev@main` |
-| Application | dev-projects | `platform` | `argocd` | `clusters/dev/projects@main` |
-| Application | root | `platform` | `argocd` | `clusters/dev/apps@main` |
+| Application | argocd-network-policy | `platform` | `argocd` | `apps/argocd-network-policy/overlays/aks-eastus2-01@main` |
+| Application | cert-manager | `platform` | `cert-manager` | `apps/cert-manager/overlays/aks-eastus2-01@main` |
+| Application | dev-namespaces | `platform` | `argocd` | `clusters/aks-eastus2-01/dev/namespaces@main` |
+| Application | gatekeeper | `platform` | `gatekeeper-system` | `apps/gatekeeper/overlays/aks-eastus2-01@main` |
+| Application | gatekeeper-policies | `platform` | `gatekeeper-system` | `apps/gatekeeper-policies/overlays/aks-eastus2-01@main` |
+| Application | otel-backend | `platform` | `observability` | `apps/otel-backend/overlays/aks-eastus2-01@main` |
+| Application | otel-collector | `platform` | `observability` | `apps/otel-collector/overlays/aks-eastus2-01@main` |
+| Application | otel-operator | `platform` | `opentelemetry-operator-system` | `apps/otel-operator/overlays/aks-eastus2-01@main` |
+| Application | projects | `platform` | `argocd` | `clusters/aks-eastus2-01/platform/projects@main` |
+| Application | root | `platform` | `argocd` | `clusters/aks-eastus2-01@main` |
+| ApplicationSet | dev-workloads | `apps` | `{{index .path.segments 1}}-dev` | `{{.path.path}}@main` |
 
 ## 5. Mirrored ACR Images
 
 | Registry | Upstream Source | ACR Mirror Target |
 | --- | --- | --- |
+| `crspudossity.azurecr.io` | `ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.167.0` | `crspudossity.azurecr.io/mirror/ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.167.0` |
+| `crspudossity.azurecr.io` | `ghcr.io/open-telemetry/opentelemetry-operator/opentelemetry-operator:0.165.0` | `crspudossity.azurecr.io/mirror/ghcr.io/open-telemetry/opentelemetry-operator/opentelemetry-operator:0.165.0` |
+| `crspudossity.azurecr.io` | `mirror.gcr.io/grafana/otel-lgtm:0.44.0` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/grafana/otel-lgtm:0.44.0` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/koalaman/shellcheck:v0.11.0` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/koalaman/shellcheck:v0.11.0` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/library/haproxy:3.3.10-alpine` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/library/haproxy:3.3.10-alpine` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/library/redis:8.6.4-alpine` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/library/redis:8.6.4-alpine` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/openpolicyagent/gatekeeper:v3.24.0` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/openpolicyagent/gatekeeper:v3.24.0` |
 | `crspudossity.azurecr.io` | `quay.io/argoproj/argocd:v3.6.7` | `crspudossity.azurecr.io/mirror/quay.io/argoproj/argocd:v3.6.7` |
+| `crspudossity.azurecr.io` | `quay.io/jetstack/cert-manager-cainjector:v1.22.0` | `crspudossity.azurecr.io/mirror/quay.io/jetstack/cert-manager-cainjector:v1.22.0` |
+| `crspudossity.azurecr.io` | `quay.io/jetstack/cert-manager-controller:v1.22.0` | `crspudossity.azurecr.io/mirror/quay.io/jetstack/cert-manager-controller:v1.22.0` |
+| `crspudossity.azurecr.io` | `quay.io/jetstack/cert-manager-webhook:v1.22.0` | `crspudossity.azurecr.io/mirror/quay.io/jetstack/cert-manager-webhook:v1.22.0` |
 
 ## 6. Pinned CI/CD Workflows & Actions
 

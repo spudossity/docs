@@ -136,9 +136,8 @@ def chart_revision(spec):
 
 
 def argocd(gitops):
-    files = sorted((gitops / "clusters/dev/projects").glob("*.yaml"))
-    files += sorted((gitops / "clusters/dev/apps").glob("*.yaml"))
-    files += sorted((gitops / "clusters/dev").glob("*.yaml"))
+    clusters_dir = gitops / "clusters"
+    files = sorted(clusters_dir.rglob("*.yaml")) if clusters_dir.exists() else []
     rows = set()
     for path in files:
         for doc in load_yaml_docs(path):
