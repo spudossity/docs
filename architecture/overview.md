@@ -133,8 +133,7 @@ scripts/
 
 ## Agent Framework (`spudossity/agent-framework`)
 
-- `main` @ `71b7e747` is the Python `agent-sdk` (`packages/agent-sdk`, Python `>=3.12`, `uv`): Temporal `AgentRunWorkflow`, A2A server/client, MCP Streamable HTTP client, Microsoft Foundry `ModelClient`, OTel wiring.
-- The `.NET 10` rewrite (`spudossity/agent-framework#13`) is an open PR and not on `main`.
+- `main` @ `da542ed1` is the `.NET 10` `AgentSdk` (`AgentFramework.slnx`, `src/AgentSdk`, `tests/AgentSdk.Tests`, target `net10.0`), landed via `spudossity/agent-framework#13`: Temporal `AgentRunWorkflow`, A2A server/client, MCP Streamable HTTP client, Microsoft Foundry model client, OTel wiring.
 
 ## Remote State & Azure OIDC
 
