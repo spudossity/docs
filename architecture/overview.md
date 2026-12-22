@@ -47,29 +47,47 @@ live/
 
 ## GitOps & Argo CD (`spudossity/gitops`)
 
-`spudossity/gitops` owns cluster bootstrap and declarative GitOps delivery (`spudossity/gitops` PRs `#2`, `#8`, `#9`, `#11`; live bootstrap run `50895018206`):
+`spudossity/gitops` owns cluster bootstrap, platform add-ons, policy guardrails, observability, and declarative workload delivery (`spudossity/gitops` `main` @ `64354a77`):
 
 ```text
 .github/workflows/
 ├── bootstrap-argocd.yml     # workflow_dispatch OIDC + kubelogin Helm bootstrap & root-app apply (supports dry_run)
-└── ci.yml                   # Helm chart render & Application manifest validation
+├── ci.yml                   # Helm/Kustomize render, Application/AppProject validation, ACR mirror check, Gatekeeper + gator
+└── mirror-images.yml        # az acr import from mirror/images.yaml into crspudossity.azurecr.io
 bootstrap/argocd/
 └── values.yaml              # Shared Helm values for bootstrap and self-managed argocd Application
-clusters/dev/
-├── root-app.yaml            # Root app-of-apps syncing clusters/dev/apps/
-└── apps/
-    └── argocd.yaml          # Self-managed multi-source Argo CD Application (ServerSideApply=true)
-apps/                        # Shared Kustomize component bases and per-cluster overlays
+clusters/aks-eastus2-01/     # Region-numbered AKS cluster key (platform add-ons decoupled from workload envs)
+├── root-app.yaml            # Root app-of-apps syncing */apps/*.yaml recursively
+├── platform/
+│   ├── projects/            # AppProjects (platform, apps, default)
+│   └── apps/                # Env-free platform Applications (argocd, argocd-network-policy, projects, gatekeeper*, cert-manager, otel-*)
+└── dev/
+    ├── namespaces/          # Workload namespaces (<app>-dev)
+    └── apps/                # dev-namespaces Application + dev-workloads ApplicationSet
+apps/<addon>/                # Platform add-ons: base/ + cluster-scoped overlays/aks-eastus2-01/
+workloads/<app>/             # App workloads: base/ + cluster+env-scoped overlays/aks-eastus2-01/<env>/
+mirror/
+└── images.yaml              # Allowlist of upstream platform images mirrored to crspudossity.azurecr.io/mirror/...
 scripts/
-└── validate-applications.py # CI validation for Argo CD Application manifests
+├── validate-applications.py # CRD schema + AppProject policy invariant checks
+├── check-image-mirror.py    # Enforces ACR mirror allowlist on apps/ and pinned ACR tags on workloads/
+├── check-gatekeeper.py      # Verifies webhook failurePolicy: Ignore & system-namespace exemptions
+└── check-gator.py           # Evaluates rendered workloads against Gatekeeper policies via gator v3.24.0
 ```
 
-- **Live Argo CD HA topology (`argocd` namespace):**
-  - Helm chart `argo/argo-cd` `10.20.12` with `global.image.tag: "v3.6.7"`.
-  - **13 pods:** `server` ×2, `repo-server` ×2, `applicationset` ×2, `controller` ×1, `redis-ha-server` ×3, and `redis-ha-haproxy` ×3 (`RollingUpdate` with `maxSurge: 0, maxUnavailable: 1`).
-  - **Surface area:** `dex` and `notifications` disabled.
-  - **Access:** `ClusterIP`-only (`ingress.enabled: false`, no Azure LoadBalancer/Public IP). Access the UI locally via `kubectl port-forward svc/argocd-server -n argocd 8080:443`.
-  - **Self-management:** `clusters/dev/root-app.yaml` (`root`, automated `prune: true`, `selfHeal: true`) syncs `clusters/dev/apps/`, where `clusters/dev/apps/argocd.yaml` manages Argo CD itself from the same chart version (`10.20.12`) and `$values/bootstrap/argocd/values.yaml`.
+- **Cluster vs. environment boundary (`spudossity/gitops#56`, PR `#71`):** Platform add-ons are cluster-scoped under `clusters/<cluster>/platform/apps/` with overlays in `apps/<addon>/overlays/<cluster>/` (no `dev-` prefix or env coupling). Application workloads are cluster+env-scoped under `clusters/<cluster>/<env>/apps/` with overlays in `workloads/<app>/overlays/<cluster>/<env>/` and `<app>-<env>` namespaces. `clusters/aks-eastus2-01/root-app.yaml` (`root`) syncs `*/apps/*.yaml` recursively across both `platform/apps` and every `<env>/apps`.
+- **Argo CD HA topology (`argocd` namespace, sync wave `0`):**
+  - Helm chart `argo/argo-cd` `10.20.12` (`v3.6.7`), `ClusterIP`-only (access via `kubectl port-forward svc/argocd-server -n argocd 8080:443`).
+  - `dex` disabled; `notifications-controller` enabled (`argocd-notifications-secret` managed out-of-band); Redis HA configured with `podManagementPolicy: Parallel` (`spudossity/gitops#55`, PR `#63`).
+  - Isolated by 5 explicit Ingress `NetworkPolicy` rules in `apps/argocd-network-policy/` (including `argocd-allow-metrics-observability` for Prometheus scrapes from `observability`).
+- **Policy enforcement & ACR-only pulls (sync waves `1`–`2`):**
+  - OPA Gatekeeper `v3.24.0` (`failurePolicy: Ignore` + system namespace exemptions for `az aks stop`/`start` safety) with 10 baseline constraints: `K8sAllowedRepos` (`crspudossity.azurecr.io/`) and `K8sBlockLoadBalancer` in `deny`; 8 constraints (`psp-*`, `disallowed-tags`, `container-resources`) in `warn`.
+  - All 11 platform images are mirrored to `crspudossity.azurecr.io/mirror/...` via `mirror/images.yaml` and verified in PR CI alongside `gator` `v3.24.0`.
+- **Observability stack (`spudossity/gitops#3`, PRs `#54` & `#62`, sync waves `1`–`4`):**
+  - `cert-manager` `v1.22.0` (wave `1`, `cert-manager` namespace) + `opentelemetry-operator` `v0.165.0` (wave `2`, `opentelemetry-operator-system` namespace, both `ServerSideApply=true` with webhook `failurePolicy: Ignore`).
+  - `otel-backend` (`grafana/otel-lgtm:0.44.0`, `ClusterIP`, wave `3`) and 2-tier `otel-collector` (`opentelemetry-collector-contrib:0.167.0` — `otel-collector-agent` DaemonSet + `otel-collector-cluster` Deployment, wave `4`) in the `observability` namespace.
+- **Workloads (`dev-workloads` `ApplicationSet`, sync wave `5`):**
+  - Discovers `workloads/*/overlays/aks-eastus2-01/dev` with Go `path.Match`-compatible exclusion `workloads/_*/overlays/*/*` (`spudossity/gitops#61`, PR `#64`), generating `dev-<app>` `Application`s targeting namespace `<app>-dev`.
 
 ## Remote State & Azure OIDC
 
