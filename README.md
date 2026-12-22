@@ -12,6 +12,7 @@ Maintained continuously by **Architect** (`spudossity-architect[bot]`) as change
 | [`spudossity/actions`](https://github.com/spudossity/actions) | Public | Reusable GitHub Actions workflows (`tofu-verify`, `tofu-deploy`, `release`) and `setup-iac` composite action | `v0.3.0` |
 | [`spudossity/infra`](https://github.com/spudossity/infra) | Public | Azure Infrastructure as Code (OpenTofu + Terragrunt) | `v0.3.0` |
 | [`spudossity/gitops`](https://github.com/spudossity/gitops) | Public | Argo CD HA bootstrap, app-of-apps, and cluster GitOps manifests | — |
+| [`spudossity/agent-framework`](https://github.com/spudossity/agent-framework) | Public | `.NET 10` multi-agent framework (Temporal + A2A + MCP): `AgentSdk`, `orchestrator`, `specialist`, `cluster-meta`, `mcp-gateway`, `agent-registry` | — |
 | [`spudossity/docs`](https://github.com/spudossity/docs) | Public | System documentation and Architecture Decision Records (ADRs) | — |
 
 ## Contents
