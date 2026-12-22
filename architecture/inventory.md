@@ -16,8 +16,13 @@ Mechanical inventory of the `spudossity` platform, generated from `infra`, `gito
 | Env | Unit | Module Source |
 | --- | --- | --- |
 | dev | aks | `modules/aks` |
+| dev | eso-env-identity | `modules/workload-identity` |
+| dev | eso-platform-identity | `modules/workload-identity` |
+| dev | key-vault | `modules/key-vault` |
+| dev | renovate-identity | `modules/workload-identity` |
 | dev | resource-group | `modules/resource-group` |
 | shared | container-registry | `modules/container-registry` |
+| shared | key-vault | `modules/key-vault` |
 | shared | resource-group | `modules/resource-group` |
 
 ## 3. OpenTofu Modules & Azure Resources
@@ -26,39 +31,48 @@ Mechanical inventory of the `spudossity` platform, generated from `infra`, `gito
 | --- | --- | --- |
 | aks | `azurerm_kubernetes_cluster`, `azurerm_public_ip`, `azurerm_role_assignment`, `azurerm_user_assigned_identity` | `>= 1.13.0` / `~> 4.0` |
 | container-registry | `azurerm_container_registry`, `azurerm_role_assignment` | `>= 1.13.0` / `~> 4.0` |
+| key-vault | `azurerm_key_vault`, `azurerm_role_assignment` | `>= 1.13.0` / `~> 4.0` |
 | resource-group | `azurerm_resource_group` | `>= 1.13.0` / `~> 4.0` |
+| workload-identity | `azurerm_federated_identity_credential`, `azurerm_role_assignment`, `azurerm_user_assigned_identity` | `>= 1.13.0` / `~> 4.0` |
 
 ## 4. Argo CD Applications & Projects
 
 | Kind | Name | Project | Target Namespace | Chart/Revision |
 | --- | --- | --- | --- | --- |
-| AppProject | apps | — | `!argocd`, `!cert-manager`, `!default`, `!gatekeeper-system`, `!kube-*`, `!observability`, `!opentelemetry-operator-system`, `*` | — |
+| AppProject | apps | — | `!argocd`, `!cert-manager`, `!default`, `!external-secrets`, `!gatekeeper-system`, `!kube-*`, `!observability`, `!opentelemetry-operator-system`, `!renovate`, `!temporal`, `*` | — |
 | AppProject | default | — | — | — |
-| AppProject | platform | — | `argocd`, `cert-manager`, `gatekeeper-system`, `observability`, `opentelemetry-operator-system` | — |
+| AppProject | platform | — | `argocd`, `cert-manager`, `external-secrets`, `gatekeeper-system`, `observability`, `opentelemetry-operator-system`, `renovate`, `temporal` | — |
 | Application | argocd | `platform` | `argocd` | `argo-cd@10.20.12` |
 | Application | argocd-network-policy | `platform` | `argocd` | `apps/argocd-network-policy/overlays/aks-eastus2-01@main` |
 | Application | cert-manager | `platform` | `cert-manager` | `apps/cert-manager/overlays/aks-eastus2-01@main` |
 | Application | dev-namespaces | `platform` | `argocd` | `clusters/aks-eastus2-01/dev/namespaces@main` |
+| Application | external-secrets | `platform` | `external-secrets` | `apps/external-secrets/overlays/aks-eastus2-01@main` |
+| Application | external-secrets-stores | `platform` | `external-secrets` | `apps/external-secrets-stores/overlays/aks-eastus2-01@main` |
 | Application | gatekeeper | `platform` | `gatekeeper-system` | `apps/gatekeeper/overlays/aks-eastus2-01@main` |
 | Application | gatekeeper-policies | `platform` | `gatekeeper-system` | `apps/gatekeeper-policies/overlays/aks-eastus2-01@main` |
 | Application | otel-backend | `platform` | `observability` | `apps/otel-backend/overlays/aks-eastus2-01@main` |
 | Application | otel-collector | `platform` | `observability` | `apps/otel-collector/overlays/aks-eastus2-01@main` |
 | Application | otel-operator | `platform` | `opentelemetry-operator-system` | `apps/otel-operator/overlays/aks-eastus2-01@main` |
 | Application | projects | `platform` | `argocd` | `clusters/aks-eastus2-01/platform/projects@main` |
+| Application | renovate | `platform` | `renovate` | `apps/renovate/overlays/aks-eastus2-01@main` |
 | Application | root | `platform` | `argocd` | `clusters/aks-eastus2-01@main` |
+| Application | temporal | `platform` | `temporal` | `apps/temporal/overlays/aks-eastus2-01@main` |
 | ApplicationSet | dev-workloads | `apps` | `{{index .path.segments 1}}-dev` | `{{.path.path}}@main` |
 
 ## 5. Mirrored ACR Images
 
 | Registry | Upstream Source | ACR Mirror Target |
 | --- | --- | --- |
+| `crspudossity.azurecr.io` | `ghcr.io/external-secrets/external-secrets:v3.0.0` | `crspudossity.azurecr.io/mirror/ghcr.io/external-secrets/external-secrets:v3.0.0` |
 | `crspudossity.azurecr.io` | `ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.167.0` | `crspudossity.azurecr.io/mirror/ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector-contrib:0.167.0` |
 | `crspudossity.azurecr.io` | `ghcr.io/open-telemetry/opentelemetry-operator/opentelemetry-operator:0.165.0` | `crspudossity.azurecr.io/mirror/ghcr.io/open-telemetry/opentelemetry-operator/opentelemetry-operator:0.165.0` |
+| `crspudossity.azurecr.io` | `ghcr.io/renovatebot/renovate:45.48.4` | `crspudossity.azurecr.io/mirror/ghcr.io/renovatebot/renovate:45.48.4` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/grafana/otel-lgtm:0.44.0` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/grafana/otel-lgtm:0.44.0` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/koalaman/shellcheck:v0.11.0` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/koalaman/shellcheck:v0.11.0` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/library/haproxy:3.3.10-alpine` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/library/haproxy:3.3.10-alpine` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/library/redis:8.6.4-alpine` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/library/redis:8.6.4-alpine` |
 | `crspudossity.azurecr.io` | `mirror.gcr.io/openpolicyagent/gatekeeper:v3.24.0` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/openpolicyagent/gatekeeper:v3.24.0` |
+| `crspudossity.azurecr.io` | `mirror.gcr.io/temporalio/temporal:1.11.0` | `crspudossity.azurecr.io/mirror/mirror.gcr.io/temporalio/temporal:1.11.0` |
 | `crspudossity.azurecr.io` | `quay.io/argoproj/argocd:v3.6.7` | `crspudossity.azurecr.io/mirror/quay.io/argoproj/argocd:v3.6.7` |
 | `crspudossity.azurecr.io` | `quay.io/jetstack/cert-manager-cainjector:v1.22.0` | `crspudossity.azurecr.io/mirror/quay.io/jetstack/cert-manager-cainjector:v1.22.0` |
 | `crspudossity.azurecr.io` | `quay.io/jetstack/cert-manager-controller:v1.22.0` | `crspudossity.azurecr.io/mirror/quay.io/jetstack/cert-manager-controller:v1.22.0` |

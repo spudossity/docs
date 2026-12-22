@@ -8,7 +8,7 @@ Maintained continuously by **Architect** (`spudossity-architect[bot]`) as change
 
 | Repository | Visibility | Purpose | Latest Release |
 | --- | --- | --- | --- |
-| [`spudossity/.github`](https://github.com/spudossity/.github) | Public | Org-wide issue templates and cross-repo parent tracking issues | — |
+| [`spudossity/.github`](https://github.com/spudossity/.github) | Public | Org-wide issue templates, cross-repo parent tracking issues, and the Renovate org preset (`default.json`) | — |
 | [`spudossity/actions`](https://github.com/spudossity/actions) | Public | Reusable GitHub Actions workflows (`tofu-verify`, `tofu-deploy`, `release`) and `setup-iac` composite action | `v0.3.0` |
 | [`spudossity/infra`](https://github.com/spudossity/infra) | Public | Azure Infrastructure as Code (OpenTofu + Terragrunt) | `v0.3.0` |
 | [`spudossity/gitops`](https://github.com/spudossity/gitops) | Public | Argo CD HA bootstrap, app-of-apps, and cluster GitOps manifests | — |
