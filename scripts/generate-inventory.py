@@ -189,6 +189,38 @@ def pinned_refs(repos):
     return sorted(rows, key=lambda r: (r[0], r[1]))
 
 
+# 7. Onboarded Workloads
+def workloads(gitops):
+    rows = []
+    for path in (gitops / "workloads").glob("*/overlays/*/*/kustomization.yaml"):
+        name = path.parents[3].name
+        if not name.startswith("_"):
+            rows.append((name, code(path.parents[1].name), code(path.parent.name)))
+    return sorted(rows)
+
+
+# 8. Gatekeeper Constraints
+def gatekeeper_constraints(gitops):
+    root = gitops / "apps/gatekeeper-policies"
+    base = {}
+    for path in sorted((root / "base/constraints").glob("*.yaml")):
+        for doc in load_yaml_docs(path):
+            if str(doc.get("apiVersion", "")).startswith("constraints.gatekeeper.sh/"):
+                base[(doc.get("kind", ""), doc.get("metadata", {}).get("name", ""))] = doc.get("spec", {}).get("enforcementAction")
+    overlays = root / "overlays"
+    clusters = sorted(p.name for p in overlays.iterdir() if p.is_dir()) if overlays.exists() else []
+    rows = []
+    for cluster in clusters:
+        patch = overlays / cluster / "enforcement-patch.yaml"
+        patched = {}
+        if patch.exists():
+            for doc in load_yaml_docs(patch):
+                patched[(doc.get("kind", ""), doc.get("metadata", {}).get("name", ""))] = doc.get("spec", {}).get("enforcementAction")
+        for (kind, name), action in base.items():
+            rows.append((kind, name, code(cluster), code(patched.get((kind, name)) or action or "deny")))
+    return sorted(rows)
+
+
 def render(infra, gitops, actions):
     repos = [("actions", actions), ("gitops", gitops), ("infra", infra)]
     sections = [
@@ -209,6 +241,10 @@ def render(infra, gitops, actions):
          table(["Registry", "Upstream Source", "ACR Mirror Target"], mirrored_images(gitops))),
         ("## 6. Pinned CI/CD Workflows & Actions",
          table(["Repo", "Workflow/Action", "Pinned Action Refs"], pinned_refs(repos))),
+        ("## 7. Onboarded Workloads",
+         table(["Workload", "Cluster", "Env"], workloads(gitops))),
+        ("## 8. Gatekeeper Constraints",
+         table(["Kind", "Name", "Cluster", "enforcementAction"], gatekeeper_constraints(gitops))),
     ]
     return "\n\n".join("\n\n".join(part) for part in sections) + "\n"
 

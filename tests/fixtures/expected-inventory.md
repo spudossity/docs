@@ -47,3 +47,17 @@ Mechanical inventory of the `spudossity` platform, generated from `infra`, `gito
 | actions | `.github/workflows/ci.yml` | `actions/checkout@2222222222222222222222222222222222222222 # v7.0.1`<br>`./actions/demo` |
 | actions | `actions/demo/action.yml` | `actions/setup-python@3333333333333333333333333333333333333333 # v7.1.0` |
 | infra | `.github/workflows/ci.yml` | `spudossity/actions/.github/workflows/tofu-verify.yml@1111111111111111111111111111111111111111 # v0.1.0` |
+
+## 7. Onboarded Workloads
+
+| Workload | Cluster | Env |
+| --- | --- | --- |
+| alpha | `aks-test-01` | `dev` |
+
+## 8. Gatekeeper Constraints
+
+| Kind | Name | Cluster | enforcementAction |
+| --- | --- | --- | --- |
+| K8sBlockLoadBalancer | block-lb | `aks-test-01` | `deny` |
+| K8sPSPPrivileged | no-privileged | `aks-test-01` | `warn` |
+| K8sRequiredLabels | require-labels | `aks-test-01` | `deny` |
