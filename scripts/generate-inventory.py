@@ -206,7 +206,7 @@ def gatekeeper_constraints(gitops):
     for path in sorted((root / "base/constraints").glob("*.yaml")):
         for doc in load_yaml_docs(path):
             if str(doc.get("apiVersion", "")).startswith("constraints.gatekeeper.sh/"):
-                base[(doc.get("kind", ""), doc.get("metadata", {}).get("name", ""))] = doc.get("spec", {}).get("enforcementAction")
+                base[(doc.get("kind", ""), (doc.get("metadata") or {}).get("name", ""))] = (doc.get("spec") or {}).get("enforcementAction")
     overlays = root / "overlays"
     clusters = sorted(p.name for p in overlays.iterdir() if p.is_dir()) if overlays.exists() else []
     rows = []
@@ -215,7 +215,9 @@ def gatekeeper_constraints(gitops):
         patched = {}
         if patch.exists():
             for doc in load_yaml_docs(patch):
-                patched[(doc.get("kind", ""), doc.get("metadata", {}).get("name", ""))] = doc.get("spec", {}).get("enforcementAction")
+                # Patch entries with no matching base constraint are ignored: kustomize would reject them.
+                if str(doc.get("apiVersion", "")).startswith("constraints.gatekeeper.sh/"):
+                    patched[(doc.get("kind", ""), (doc.get("metadata") or {}).get("name", ""))] = (doc.get("spec") or {}).get("enforcementAction")
         for (kind, name), action in base.items():
             rows.append((kind, name, code(cluster), code(patched.get((kind, name)) or action or "deny")))
     return sorted(rows)

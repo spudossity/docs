@@ -53,11 +53,20 @@ Mechanical inventory of the `spudossity` platform, generated from `infra`, `gito
 | Workload | Cluster | Env |
 | --- | --- | --- |
 | alpha | `aks-test-01` | `dev` |
+| beta | `aks-test-01` | `dev` |
+| beta | `aks-test-01` | `prod` |
 
 ## 8. Gatekeeper Constraints
 
 | Kind | Name | Cluster | enforcementAction |
 | --- | --- | --- | --- |
+| K8sAllowedRepos | allowed-repos | `aks-test-01` | `dryrun` |
+| K8sAllowedRepos | allowed-repos | `aks-test-02` | `dryrun` |
 | K8sBlockLoadBalancer | block-lb | `aks-test-01` | `deny` |
+| K8sBlockLoadBalancer | block-lb | `aks-test-02` | `warn` |
+| K8sNullSpec | null-spec | `aks-test-01` | `deny` |
+| K8sNullSpec | null-spec | `aks-test-02` | `deny` |
 | K8sPSPPrivileged | no-privileged | `aks-test-01` | `warn` |
+| K8sPSPPrivileged | no-privileged | `aks-test-02` | `deny` |
 | K8sRequiredLabels | require-labels | `aks-test-01` | `deny` |
+| K8sRequiredLabels | require-labels | `aks-test-02` | `deny` |
