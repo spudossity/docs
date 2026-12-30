@@ -3,9 +3,16 @@
 ## Issue & PR Model
 
 - **Work-item first:** Every change starts with a GitHub issue created by Lead Engineer (`spudossity-lead-engineer[bot]`) on the **Spudossity Dev Board**.
-- **1 issue = 1 repo = 1 PR:** Each implementation issue maps to one repository and one PR. Cross-repository efforts use a parent tracking issue in `spudossity/.github` with child issues in each target repo.
+- **1 issue = 1 repo = 1 PR:** Each implementation issue maps to one repository and one PR. For a new feature, every sub-issue maps to one repository and one PR, and the parent Feature issue in `spudossity/.github` only tracks the work; no PR closes the parent, and Lead Engineer closes it after Architect signs off. Other cross-repository efforts use a parent tracking issue in `spudossity/.github` with child issues in each target repo.
 - **Single-token ownership:** Lead Engineer moves the single active `role:*` label (`role:architect`, `role:builder`, `role:qa`, `role:reviewer`, `role:devops`) at each handoff.
 - **Issue comments as source of truth:** Meaningful design decisions, verification evidence, review verdicts, and blockers are posted directly on the GitHub issue so progress is auditable in one place.
+
+## Design & Completion
+
+- **Features:** Every feature needs an Architect design doc merged into `spudossity/docs` before any code is written. Architect writes it from the [design template](../architecture/designs/TEMPLATE.md), Code Reviewer approves it, and Lead Engineer merges it. The feature's build issues are `blocked_by` the design issue.
+- **Feature tracking:** Each new feature gets one parent issue with the GitHub issue type `Feature` in `spudossity/.github`, replacing the old parent tracking issue for features. The parent links the merged design doc and only tracks the work; no PR closes it, and Lead Engineer closes it after Architect signs off. The first sub-issue is the design issue in `spudossity/docs`; the design PR closes it, and it blocks every build sub-issue. Each other sub-issue is one repository's single-PR issue, and that PR closes it. All sub-issues are native GitHub sub-issues, with no `Parent:` text in the body and no per-feature labels. Do not convert existing features to this structure.
+- **Feature completion:** After the feature is built, Architect follows the parent issue to its sub-issues and then to the PRs that closed them, reviews those PRs together against the design, and posts the conformance sign-off as a comment on the parent Feature issue. A feature is done only with QA / Verifier evidence, Code Reviewer approval, and Architect's conformance sign-off. Lead Engineer closes the parent issue only after Architect signs off.
+- **Exceptions:** Lead Engineer decides whether the work is a feature when filing the issue. A change, including a bug fix, is exempt only if it touches one module and adds no new public API, type, service, or cross-module contract. Everything else is a feature. Designs for exempt changes remain GitHub issue comments.
 
 ## Bot Identities
 
@@ -22,7 +29,7 @@ Every Dev Team bot authenticates through its own dedicated GitHub App (`spudossi
 
 ## Guardrails
 
-- **Merge authority:** Only Lead Engineer merges PRs, after CI is green, QA / Verifier provides evidence, and Code Reviewer approves.
+- **Merge authority:** Only Lead Engineer merges PRs, after CI is green, QA / Verifier provides evidence, and Code Reviewer approves. Feature design docs skip only the QA / Verifier evidence requirement; Lead Engineer merges them after CI is green and Code Reviewer approves.
 - **Destructive actions:** Destroying Azure resources, force-pushing, or deleting data always requires the owner's explicit yes.
 - **GitHub Actions policy:** Prefer actively maintained official or popular third-party actions pinned to full commit SHAs over custom shell wrapper scripts.
 - **Repo defaults:** New `spudossity` repositories default to `public`.
