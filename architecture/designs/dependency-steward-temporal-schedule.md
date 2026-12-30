@@ -231,7 +231,7 @@ Keep the orchestrator's access to the steward, agent-registry discovery, and the
   - Restart only the Temporal test server, on the same address, while leaving the steward running. Without restarting the steward, assert that the steward stays up, reconciles and recreates the schedule, and executes the initial recreated run and a subsequent triggered run to completion. The initial recreated run is the only run created by the restart.
   - Starting the steward before Temporal, then starting Temporal, creates the schedule without restarting the steward. The steward process stays up while Temporal is down (`/healthz` healthy, `/readyz` not ready), and its worker then executes the initial run to completion.
   - Replacement path: `StopTimeoutFailsHardWithoutStartingASecondWorker` asserts that if a failed inner worker does not stop, the wrapper faults and no second worker starts.
-  - Host-shutdown stop-timeout test: logs warning, exits normally, no fault, no second worker (name TBD in #111).
+  - Host-shutdown stop-timeout test `StopTimeoutDuringHostShutdownLogsWarningWithoutFaulting`: logs warning, exits normally, no fault, no second worker.
   - Triggering the schedule with Skip while a run is blocked starts no second run.
   - The scheduled workflow runs both skills in order, and a failure in either one marks the workflow Failed after both have run.
   - The scheduled and manual workflows both set a 60 second heartbeat timeout. Using `ActivityEnvironment`, block one tool call across several heartbeat intervals and assert that repeated heartbeats are sent during that call. Assert that the heartbeat loop stops on activity cancellation, completion, and failure.
