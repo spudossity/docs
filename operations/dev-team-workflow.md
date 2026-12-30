@@ -7,6 +7,12 @@
 - **Single-token ownership:** Lead Engineer moves the single active `role:*` label (`role:architect`, `role:builder`, `role:qa`, `role:reviewer`, `role:devops`) at each handoff.
 - **Issue comments as source of truth:** Meaningful design decisions, verification evidence, review verdicts, and blockers are posted directly on the GitHub issue so progress is auditable in one place.
 
+## Design & Completion
+
+- **Features:** Every feature needs an Architect design doc merged into `spudossity/docs` before any code is written. Architect writes it from the [design template](../architecture/designs/TEMPLATE.md), Code Reviewer reviews it, and Lead Engineer merges it. The feature's build issues are `blocked_by` the design issue.
+- **Feature completion:** After the feature is built, Architect reviews the implementation against the design and signs off on conformance. A feature is done only with QA / Verifier evidence, Code Reviewer approval, and Architect's conformance sign-off.
+- **Exceptions:** Bug fixes and small changes within one module are not features. Their designs remain GitHub issue comments.
+
 ## Bot Identities
 
 Every Dev Team bot authenticates through its own dedicated GitHub App (`spudossity-*[bot]`) using short-lived installation tokens — never the owner's personal `@spudoss` account.
@@ -22,7 +28,7 @@ Every Dev Team bot authenticates through its own dedicated GitHub App (`spudossi
 
 ## Guardrails
 
-- **Merge authority:** Only Lead Engineer merges PRs, after CI is green, QA / Verifier provides evidence, and Code Reviewer approves.
+- **Merge authority:** Only Lead Engineer merges PRs, after CI is green, QA / Verifier provides evidence, and Code Reviewer approves. Feature design docs are the exception and need only green CI and Code Reviewer's review.
 - **Destructive actions:** Destroying Azure resources, force-pushing, or deleting data always requires the owner's explicit yes.
 - **GitHub Actions policy:** Prefer actively maintained official or popular third-party actions pinned to full commit SHAs over custom shell wrapper scripts.
 - **Repo defaults:** New `spudossity` repositories default to `public`.
