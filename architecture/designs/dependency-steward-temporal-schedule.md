@@ -174,17 +174,9 @@ Manual A2A runs are outside this schedule's overlap policy and can still run at 
   - counter `steward.schedule.reconciliations`, with `steward.schedule.result` = `created`, `updated`, `unchanged`, or `failed`; set the semantic convention `error.type` on failures.
   - observable gauge `steward.schedule.overdue`: 1 when an unpaused schedule has had no action for longer than `Interval + 30 minutes`, otherwise 0. Compute it from the latest `ScheduleInfo.RecentActions`, falling back to `CreatedAt`. If Temporal remains unreachable, keep calculating from the last known time. If the initial reconciliation has not succeeded, use the time the steward started.
 - **Temporal UI:** schedule `dependency-steward-schedule` shows next actions, recent actions, and skipped counts. Workflow query: `TemporalScheduledById = 'dependency-steward-schedule'`.
-- **Alert:** add one Grafana rule, `apps/otel-backend/base/grafana/alerting/rules-dependency-steward.yaml`, register it in `apps/otel-backend/base/kustomization.yaml` ([`gitops:apps/otel-backend/base/kustomization.yaml:16-24`](https://github.com/spudossity/gitops/blob/7ea7c82304af249f376ccd50ac5d870996745e66/apps/otel-backend/base/kustomization.yaml#L16-L24)), and enable it. For the default cadence, alert when no scheduled run has started for 3 hours 30 minutes. The gauge adjusts to a changed interval. Also alert if the gauge is absent while Temporal is up, which covers a stopped steward:
+- **Alert:** add one Grafana rule, `apps/otel-backend/base/grafana/alerting/rules-dependency-steward.yaml`, register it in `apps/otel-backend/base/kustomization.yaml` ([`gitops:apps/otel-backend/base/kustomization.yaml:16-24`](https://github.com/spudossity/gitops/blob/7ea7c82304af249f376ccd50ac5d870996745e66/apps/otel-backend/base/kustomization.yaml#L16-L24)), and enable it. For the default cadence, alert when no scheduled run has started for 3 hours 30 minutes. The gauge adjusts to a changed interval. The `StewardScheduleOverdue` alert fires when `max(steward_schedule_overdue) > 0` for 10m, and a missing series alerts through `noDataState: Alerting` ([gitops#190](https://github.com/spudossity/gitops/pull/190)). Use the existing `notify: lead-engineer` label. An intentionally paused schedule suppresses the overdue gauge.
 
-```promql
-(
-  max(steward_schedule_overdue) > 0
-  or
-  (absent(steward_schedule_overdue) and on() max(up{job="temporal"}) == 1)
-)
-```
-
-  Use `for: 10m` and the existing `notify: lead-engineer` label. The alert runs in the cluster, so it does not evaluate while AKS is off. An intentionally paused schedule suppresses the overdue gauge.
+  Grafana is in-cluster and stops with the cluster, so it does not page at nights or on weekends; a missing gauge means the steward stopped reporting; a long Temporal outage can page, which is acceptable for stateless `start-dev` Temporal.
 
 OpenTelemetry semantic conventions define `service.name` and `error.type`, but no schedule-specific metric that fits here, so the new metric names are custom. Existing Temporal server metrics are dropped unless allowlisted ([`gitops:apps/otel-collector/base/otel-collector-cluster.yaml:82-85`](https://github.com/spudossity/gitops/blob/7ea7c82304af249f376ccd50ac5d870996745e66/apps/otel-collector/base/otel-collector-cluster.yaml#L82-L85)); leave that filter unchanged.
 
