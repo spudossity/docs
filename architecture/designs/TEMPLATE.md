@@ -1,8 +1,8 @@
 # Design Template
 
 - **Status:** Draft | Approved | Superseded
-- **Parent Feature issue:** <link>
-- **Conformance sign-off:** <link to Architect's comment on the parent>
+- **Parent Feature issue:** (link)
+- **Conformance sign-off:** (link to Architect's comment on the parent)
 
 ## Context
 
