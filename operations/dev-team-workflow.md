@@ -3,14 +3,15 @@
 ## Issue & PR Model
 
 - **Work-item first:** Every change starts with a GitHub issue created by Lead Engineer (`spudossity-lead-engineer[bot]`) on the **Spudossity Dev Board**.
-- **1 issue = 1 repo = 1 PR:** Each implementation issue maps to one repository and one PR. Cross-repository efforts use a parent tracking issue in `spudossity/.github` with child issues in each target repo.
+- **1 issue = 1 repo = 1 PR:** Each implementation issue maps to one repository and one PR. Cross-repository efforts other than new features use a parent tracking issue in `spudossity/.github` with child issues in each target repo.
 - **Single-token ownership:** Lead Engineer moves the single active `role:*` label (`role:architect`, `role:builder`, `role:qa`, `role:reviewer`, `role:devops`) at each handoff.
 - **Issue comments as source of truth:** Meaningful design decisions, verification evidence, review verdicts, and blockers are posted directly on the GitHub issue so progress is auditable in one place.
 
 ## Design & Completion
 
 - **Features:** Every feature needs an Architect design doc merged into `spudossity/docs` before any code is written. Architect writes it from the [design template](../architecture/designs/TEMPLATE.md), Code Reviewer reviews it, and Lead Engineer merges it. The feature's build issues are `blocked_by` the design issue.
-- **Feature completion:** After the feature is built, Architect reviews the implementation against the design and signs off on conformance. A feature is done only with QA / Verifier evidence, Code Reviewer approval, and Architect's conformance sign-off.
+- **Feature tracking:** Each new feature gets one parent issue with the GitHub issue type `Feature`, and that issue links the merged design doc. Each repository's work is a native GitHub sub-issue of the parent, with no `Parent:` text in the body and no per-feature labels. PRs close the sub-issues. Do not convert existing features to this structure.
+- **Feature completion:** After the feature is built, Architect follows the parent issue to its sub-issues and then to the PRs that closed them, reviews those PRs together against the design, and signs off on conformance. A feature is done only with QA / Verifier evidence, Code Reviewer approval, and Architect's conformance sign-off. The parent issue closes only after Architect signs off.
 - **Exceptions:** Bug fixes and small changes within one module are not features. Their designs remain GitHub issue comments.
 
 ## Bot Identities
