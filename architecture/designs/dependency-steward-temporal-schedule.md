@@ -57,12 +57,12 @@ If Temporal is unreachable, the service logs a warning and retries indefinitely 
 
 Temporal can start after the steward during the normal morning cluster start. **Measured:** in Temporalio.Extensions.Hosting 1.23.0, `TemporalWorkerService` connects once ([SDK source](https://github.com/temporalio/sdk-dotnet/blob/cf7091b0bc1514ee1a57961bc25cd5ac4c10603d/src/Temporalio.Extensions.Hosting/TemporalWorkerService.cs#L215-L220)). If that fails, the unhandled exception stops the host under .NET's default `BackgroundServiceExceptionBehavior.StopHost`.
 
-Add `StewardTemporalWorkerService`, a `BackgroundService`, only in the steward. In `src/DependencySteward/Program.cs`, replace the `IHostedService` registration added by `AddHostedTemporalWorker` with this wrapper, which owns the original `TemporalWorkerService` and keeps its workflow and activity registrations. Do not run a second worker.
+Add `StewardTemporalWorkerService`, a `BackgroundService`, only in the steward. In `src/DependencySteward/Program.cs`, replace the `IHostedService` registration added by `AddHostedTemporalWorker` with this wrapper, which owns the original `TemporalWorkerService` and keeps its workflow and activity registrations. **Invariant:** never two workers polling at once.
 
 1. Yield so host startup continues. Resolve the existing `ITemporalClient` and connect with a 10 second timeout per attempt.
 2. On a connection failure, log a warning and retry after 1 second, doubling to a maximum of 60 seconds. Keep retrying until connected or the host shuts down; there is no attempt limit.
-3. Once connected, start a fresh inner worker and monitor its `ExecuteTask`. If the inner worker throws or exits unexpectedly, log the error, stop and dispose of that inner worker, wait with the same 1–60 second backoff, then reconnect and start a new inner worker with the same registrations. The host stays up. Reset the backoff after a worker has run for 60 seconds.
-4. On host shutdown, cancel any pending retry and stop the inner worker without restarting it.
+3. Once connected, start a fresh inner worker and monitor its `ExecuteTask`. If the inner worker throws or exits unexpectedly, log the error, stop and dispose of that inner worker, wait with the same 1–60 second backoff, then reconnect and start a new inner worker with the same registrations. A replacement starts only after the old worker's `ExecuteTask` has completed; if the old worker has not stopped within 10 seconds, the host faults and exits instead of starting a second worker, and Kubernetes restarts the pod, but this hard failure applies only when replacing a failed inner worker. The host stays up through Temporal outages, and a Temporal outage alone still only retries. Reset the backoff after a worker has run for 60 seconds.
+4. On host shutdown, cancel any pending retry and stop the inner worker without restarting it. If the inner worker has not stopped within 10 seconds, log a warning and let the host exit normally, without a fault and without starting a second worker.
 
 `/healthz` stays healthy while disconnected; `/readyz` reflects whether the inner Temporal worker is running, not connection health, returning 503 until the first worker starts and while no worker is running between replacements. Liveness uses `/healthz`, so Kubernetes does not restart the pod for a Temporal outage, and the steward is reached only over ClusterIP A2A, where calls cannot complete without Temporal anyway, so flapping readiness on connection loss gains nothing.
 
@@ -139,7 +139,8 @@ The comment marker prevents duplicate comments for sequential attempts. Triage c
 
 | Failure | Behavior |
 | --- | --- |
-| Temporal unreachable at startup or later, or worker exits unexpectedly | `StewardTemporalWorkerService` stops the failed inner worker if needed, reconnects, and starts a new one. It and `StewardScheduleService` log and retry with exponential backoff capped at 60 seconds. The host stays up and recovers without a pod restart. |
+| Temporal unreachable at startup or later, or worker exits unexpectedly | `StewardTemporalWorkerService` stops the failed inner worker if needed, reconnects, and starts a new one only after the old worker's `ExecuteTask` has completed (see the next row if the old worker does not stop). It and `StewardScheduleService` log and retry with exponential backoff capped at 60 seconds. The host stays up and recovers without a pod restart. |
+| Replacing a failed inner worker that is still running 10 seconds after stop was requested | `StewardTemporalWorkerService` logs an error and does not dispose the old worker or start a second one. The host faults and exits, and Kubernetes restarts the pod. |
 | Two replicas create the schedule together | One create succeeds and triggers one run. The other gets `ScheduleAlreadyRunningException`. |
 | Steward pod dies or activity stops heartbeating | Temporal detects the missing heartbeat after 60 seconds and retries the activity, up to 3 attempts. A previous attempt may still be running; see the comment marker race above. |
 | Temporal pod, cluster, or AKS restart | Temporal state is lost. The steward recreates the schedule and starts one run. Lost in-flight runs are not recovered. |
@@ -229,6 +230,8 @@ Keep the orchestrator's access to the steward, agent-registry discovery, and the
   - Changing the interval and restarting updates it. An operator pause survives a restart. Invalid interval values fail startup.
   - Restart only the Temporal test server, on the same address, while leaving the steward running. Without restarting the steward, assert that the steward stays up, reconciles and recreates the schedule, and executes the initial recreated run and a subsequent triggered run to completion. The initial recreated run is the only run created by the restart.
   - Starting the steward before Temporal, then starting Temporal, creates the schedule without restarting the steward. The steward process stays up while Temporal is down (`/healthz` healthy, `/readyz` not ready), and its worker then executes the initial run to completion.
+  - Replacement path: `StopTimeoutFailsHardWithoutStartingASecondWorker` asserts that if a failed inner worker does not stop, the wrapper faults and no second worker starts.
+  - Host-shutdown stop-timeout test `StopTimeoutDuringHostShutdownLogsWarningWithoutFaulting`: logs warning, exits normally, no fault, no second worker.
   - Triggering the schedule with Skip while a run is blocked starts no second run.
   - The scheduled workflow runs both skills in order, and a failure in either one marks the workflow Failed after both have run.
   - The scheduled and manual workflows both set a 60 second heartbeat timeout. Using `ActivityEnvironment`, block one tool call across several heartbeat intervals and assert that repeated heartbeats are sent during that call. Assert that the heartbeat loop stops on activity cancellation, completion, and failure.
