@@ -11,10 +11,12 @@
 
 The **Spudossity Dev Board** columns are, in order: **Backlog → Blocked → In Design → In Progress → In Review → Done**.
 
-- **In Design:** Architect is designing, or the design doc is in review.
-- **In Progress:** The build is underway, including PRs still with QA / Verifier and Code Reviewer.
-- **In Review:** Built and merged, waiting on Architect's conformance sign-off.
-- **Done:** After Architect's conformance sign-off. Non-feature work moves here once it's verified and merged.
+- **Backlog:** Not started.
+- **Blocked:** Started but stuck. Record the blocker as a native `blocked_by` link, or as a comment naming it when the blocker isn't an issue (for example, waiting on Justin). Don't use a label.
+- **In Design:** The parent Feature issue's card is here while Architect is designing or the design doc is in review.
+- **In Progress:** The parent Feature issue's card is here while the build is underway, including PRs still with QA / Verifier and Code Reviewer.
+- **In Review:** Features only. The parent Feature issue's card is here once the feature is built and merged and is waiting on Architect's conformance sign-off.
+- **Done:** The parent Feature issue's card moves here after Architect's conformance sign-off. Each sub-issue's card moves here when its PR merges. Non-feature cards move here once the work is verified and merged. A docs PR is non-feature work; the docs PR's card moves here when the PR merges after Code Reviewer approves.
 
 ## Design & Completion
 
@@ -23,9 +25,9 @@ The **Spudossity Dev Board** columns are, in order: **Backlog → Blocked → In
 - **Feature completion:** After the feature is built, Architect follows the parent issue to its sub-issues and then to the PRs that closed them, reviews those PRs together against the design, and posts the conformance sign-off as a comment on the parent Feature issue. A feature is done only with QA / Verifier evidence, Code Reviewer approval, and Architect's conformance sign-off. Lead Engineer closes the parent issue only after Architect signs off.
 - **Conformance loop:** When Architect's final review of a feature doesn't pass:
   1. Architect sends Lead Engineer the exact gaps, each with the file, the line, and what the design expects. Architect doesn't sign off and doesn't hand the gaps to Full-Stack Builder.
-  2. Lead Engineer moves the card back to **In Progress** and files the fixes as sub-issues under the parent Feature issue.
-  3. Full-Stack Builder, QA / Verifier, and Code Reviewer fix them.
-  4. The feature comes back to Architect. Repeat until Architect signs off on the parent Feature issue. Only then does the card move to **Done**.
+  2. Lead Engineer moves the parent Feature issue's card back to **In Progress** and files the fixes as sub-issues under that parent. Each gap sub-issue covers one repository and one PR. Closing the sub-issues never closes the parent Feature issue; Lead Engineer closes the parent after Architect signs off.
+  3. Full-Stack Builder fixes each gap sub-issue, QA / Verifier verifies the fix, and Code Reviewer reviews it.
+  4. Once the PRs for all gap sub-issues merge, the parent Feature issue's card returns to **In Review** for Architect's next pass. Repeat if that pass fails.
 - **Exceptions:** Lead Engineer decides whether the work is a feature when filing the issue. A change, including a bug fix, is exempt only if it touches one module and adds no new public API, type, service, or cross-module contract. Everything else is a feature. Designs for exempt changes remain GitHub issue comments.
 
 ## Bot Identities
