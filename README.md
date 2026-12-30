@@ -24,3 +24,4 @@ Maintained continuously by **Architect** (`spudossity-architect[bot]`) as change
   - [0002: Dev Compute on AKS + Argo CD](architecture/decisions/0002-compute-aks-argocd.md)
 - [Design Template](architecture/designs/TEMPLATE.md) — Template for feature design docs.
 - [Dev Team Workflow](operations/dev-team-workflow.md) — Board flow, bot identities, SHA-pinning policy, and external review issue intake.
+- [Dependency Steward](operations/dependency-steward.md) — Renovate PR triage, ACR mirror checks, Temporal Schedule, configuration, and operations.
