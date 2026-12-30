@@ -53,6 +53,15 @@ If Temporal is unreachable, the service logs a warning and retries indefinitely 
 
 **Inferred:** startup-only reconciliation is not enough. Temporal and the steward are separate Deployments, so Temporal can restart and lose all schedules while the steward keeps running. After a successful reconciliation, the same service repeats it every 60 seconds. This restores a lost schedule within about a minute and converges a rolling deployment once all replicas have the same configuration.
 
+### Invariant: no long-lived or looping workflows
+
+- Every scheduled run is a fresh, short `StewardScheduledRunWorkflow` execution, so a long-running worker never builds up history.
+- The 60 second reconciliation runs in `StewardScheduleService`, a hosted background service in the worker process, as a .NET loop using the Temporal client. It must not be a Temporal workflow or timer loop, because a long-lived looping workflow grows unbounded history.
+- The Schedule's own history is bounded and managed by Temporal.
+- If a loop is ever added to a workflow, it must use Continue-As-New.
+- Temporal warns at 10,240 events per workflow run and terminates the run at 51,200 events or 50 MB.
+- Any change to the workflow code needs Temporal versioning (`Workflow.Patched`) if a run could be in flight during a deploy.
+
 ## Module boundaries
 
 | Module | Responsibility | Files |
@@ -207,6 +216,7 @@ Keep the orchestrator's access to the steward, agent-registry discovery, and the
   - Triggering the schedule with Skip while a run is blocked starts no second run.
   - The scheduled workflow runs both skills in order, and a failure in either one marks the workflow Failed after both have run.
   - Existing manual A2A tests still pass. Those tests must wait for the initial scheduled run or remove `StewardScheduleService` from their test host, because `HostTests` and `StewardRunFailureTests` assert exact comment and file-read counts ([`agent-framework:tests/DependencySteward.Tests/HostTests.cs:80-93`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/tests/DependencySteward.Tests/HostTests.cs#L80-L93), [`agent-framework:tests/DependencySteward.Tests/StewardRunFailureTests.cs:84-90`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/tests/DependencySteward.Tests/StewardRunFailureTests.cs#L84-L90)).
+- **Reconciliation test:** a unit or integration test shows that the 60 second reconciliation is not a Temporal workflow.
 - **Cluster check:** after a cluster start, confirm one initial scheduled run and one regular tick, confirming that the 10 second catch-up window does not drop normal ticks. Confirm the alert fires in a test when the metric is overdue or absent, and returns to normal afterward.
 - **Gitops:** build the affected kustomizations, and confirm no `dependency-steward-trigger` reference remains in gitops and no `dependency-steward-trigger` CronJob, Application, ServiceAccount, or ConfigMap remains in the cluster.
 
