@@ -7,11 +7,25 @@
 - **Single-token ownership:** Lead Engineer moves the single active `role:*` label (`role:architect`, `role:builder`, `role:qa`, `role:reviewer`, `role:devops`) at each handoff.
 - **Issue comments as source of truth:** Meaningful design decisions, verification evidence, review verdicts, and blockers are posted directly on the GitHub issue so progress is auditable in one place.
 
+## Dev Board
+
+The **Spudossity Dev Board** columns are, in order: **Backlog → Blocked → In Design → In Progress → In Review → Done**.
+
+- **In Design:** Architect is designing, or the design doc is in review.
+- **In Progress:** The build is underway, including PRs still with QA / Verifier and Code Reviewer.
+- **In Review:** Built and merged, waiting on Architect's conformance sign-off.
+- **Done:** After Architect's conformance sign-off. Non-feature work moves here once it's verified and merged.
+
 ## Design & Completion
 
 - **Features:** Every feature needs an Architect design doc merged into `spudossity/docs` before any code is written. Architect writes it from the [design template](../architecture/designs/TEMPLATE.md), Code Reviewer approves it, and Lead Engineer merges it. The feature's build issues are `blocked_by` the design issue.
 - **Feature tracking:** Each new feature gets one parent issue with the GitHub issue type `Feature` in `spudossity/.github`, replacing the old parent tracking issue for features. The parent links the merged design doc and only tracks the work; no PR closes it, and Lead Engineer closes it after Architect signs off. The first sub-issue is the design issue in `spudossity/docs`; the design PR closes it, and it blocks every build sub-issue. Each other sub-issue is one repository's single-PR issue, and that PR closes it. All sub-issues are native GitHub sub-issues, with no `Parent:` text in the body and no per-feature labels. Do not convert existing features to this structure.
 - **Feature completion:** After the feature is built, Architect follows the parent issue to its sub-issues and then to the PRs that closed them, reviews those PRs together against the design, and posts the conformance sign-off as a comment on the parent Feature issue. A feature is done only with QA / Verifier evidence, Code Reviewer approval, and Architect's conformance sign-off. Lead Engineer closes the parent issue only after Architect signs off.
+- **Conformance loop:** When Architect's final review of a feature doesn't pass:
+  1. Architect sends Lead Engineer the exact gaps, each with the file, the line, and what the design expects. Architect doesn't sign off and doesn't hand the gaps to Full-Stack Builder.
+  2. Lead Engineer moves the card back to **In Progress** and files the fixes as sub-issues under the parent Feature issue.
+  3. Full-Stack Builder, QA / Verifier, and Code Reviewer fix them.
+  4. The feature comes back to Architect. Repeat until Architect signs off on the parent Feature issue. Only then does the card move to **Done**.
 - **Exceptions:** Lead Engineer decides whether the work is a feature when filing the issue. A change, including a bug fix, is exempt only if it touches one module and adds no new public API, type, service, or cross-module contract. Everything else is a feature. Designs for exempt changes remain GitHub issue comments.
 
 ## Bot Identities
