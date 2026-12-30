@@ -1,5 +1,9 @@
 # Design Template
 
+- **Status:** Draft | Approved | Superseded
+- **Parent Feature issue:** <link>
+- **Conformance sign-off:** <link to Architect's comment on the parent>
+
 ## Context
 
 Describe the problem, the current system, and why the change is needed.
@@ -16,6 +20,10 @@ Describe the components and how data moves between them.
 flowchart LR
     A[Component A] --> B[Component B]
 ```
+
+## Module boundaries
+
+List the modules, what each one owns, and the files that contain it.
 
 ## Contracts (types and APIs)
 
