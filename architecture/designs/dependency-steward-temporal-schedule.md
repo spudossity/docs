@@ -1,7 +1,7 @@
 # Design: Dependency steward Temporal Schedule
 
 - **Status:** Draft
-- **Parent Feature issue:** TBD (Lead Engineer filing)
+- **Parent Feature issue:** [spudossity/.github#59](https://github.com/spudossity/.github/issues/59)
 - **Conformance sign-off:** pending
 
 This design supersedes [gitops#184](https://github.com/spudossity/gitops/issues/184). Snapshots: agent-framework `3d922a0` (identical to `v0.3.1`), gitops `7ea7c82`, and open gitops PR #163 at `e3c8629`.
@@ -49,9 +49,21 @@ flowchart LR
 
 All replicas use the same ID. If two replicas see no schedule and both create it, Temporal rejects the second create. Temporalio converts gRPC `AlreadyExists` to `ScheduleAlreadyRunningException` (measured, [SDK source](https://github.com/temporalio/sdk-dotnet/blob/cf7091b0bc1514ee1a57961bc25cd5ac4c10603d/src/Temporalio/Client/TemporalClient.Schedules.cs#L93-L104)). The losing replica treats this as success, starts no second run, and describes the schedule once more to correct any drift.
 
-If Temporal is unreachable, the service logs a warning and retries indefinitely with backoff from 1 second to 60 seconds. Resolve the client inside the retry loop so that connection failures are also retried. Each RPC gets a 10 second timeout. This must not block host startup or stop the host. The existing `/readyz` already reports Temporal unavailability ([`agent-framework:src/AgentSdk/A2A/A2AServer.cs:31-37`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/AgentSdk/A2A/A2AServer.cs#L31-L37), [`agent-framework:src/AgentSdk/A2A/TemporalTaskBackend.cs:155-165`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/AgentSdk/A2A/TemporalTaskBackend.cs#L155-L165)).
+If Temporal is unreachable, the service logs a warning and retries indefinitely with backoff from 1 second to 60 seconds. Resolve the client inside the retry loop so that connection failures are also retried. Each RPC gets a 10 second timeout. This must not block host startup or stop the host. This retries only schedule reconciliation; the worker uses the separate connection wrapper below. The existing `/readyz` already reports Temporal unavailability ([`agent-framework:src/AgentSdk/A2A/A2AServer.cs:31-37`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/AgentSdk/A2A/A2AServer.cs#L31-L37), [`agent-framework:src/AgentSdk/A2A/TemporalTaskBackend.cs:155-165`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/AgentSdk/A2A/TemporalTaskBackend.cs#L155-L165)).
 
 **Inferred:** startup-only reconciliation is not enough. Temporal and the steward are separate Deployments, so Temporal can restart and lose all schedules while the steward keeps running. After a successful reconciliation, the same service repeats it every 60 seconds. This restores a lost schedule within about a minute and converges a rolling deployment once all replicas have the same configuration.
+
+### Worker connection
+
+Temporal can start after the steward during the normal morning cluster start. **Measured:** in Temporalio.Extensions.Hosting 1.23.0, `TemporalWorkerService` connects once ([SDK source](https://github.com/temporalio/sdk-dotnet/blob/cf7091b0bc1514ee1a57961bc25cd5ac4c10603d/src/Temporalio.Extensions.Hosting/TemporalWorkerService.cs#L215-L220)). If that fails, the unhandled exception stops the host under .NET's default `BackgroundServiceExceptionBehavior.StopHost`.
+
+Add `StewardTemporalWorkerService`, a `BackgroundService`, only in the steward. In `src/DependencySteward/Program.cs`, replace the `IHostedService` registration added by `AddHostedTemporalWorker` with this wrapper, which owns the original `TemporalWorkerService` and keeps its workflow and activity registrations. Do not run a second worker.
+
+1. Yield so host startup continues. Resolve the existing `ITemporalClient` and connect with a 10 second timeout per attempt.
+2. On a connection failure, log a warning and retry after 1 second, doubling to a maximum of 60 seconds. Keep retrying until connected or the host shuts down; there is no attempt limit.
+3. Once connected, start the inner worker. On shutdown, cancel any pending retry and stop the inner worker. Errors from the inner worker after it has started still propagate.
+
+While disconnected, `/healthz` stays healthy and `/readyz` reports not ready, so Kubernetes does not restart the pod just because Temporal is down.
 
 ### Invariant: no long-lived or looping workflows
 
@@ -60,22 +72,22 @@ If Temporal is unreachable, the service logs a warning and retries indefinitely 
 - The Schedule's own history is bounded and managed by Temporal.
 - If a loop is ever added to a workflow, it must use Continue-As-New.
 - Temporal warns at 10,240 events per workflow run and terminates the run at 51,200 events or 50 MB.
-- Any change to the workflow code needs Temporal versioning (`Workflow.Patched`) if a run could be in flight during a deploy.
+- Any change to the workflow code needs Temporal versioning (`Workflow.Patched`) if a run could be in flight during a deploy. A breaking change without `Workflow.Patched` causes a non-determinism error and stalls in-flight runs until the 90-minute workflow execution timeout.
 
 ## Module boundaries
 
 | Module | Responsibility | Files |
 | --- | --- | --- |
-| DependencySteward | New: schedule definition, interval parsing, reconciliation service, and scheduled workflow | New `src/DependencySteward/StewardSchedule.cs` |
-| DependencySteward | Register the service and the new workflow alongside the existing worker | `src/DependencySteward/Program.cs` |
-| DependencySteward | Unchanged manual workflow and activity; the scheduled workflow reuses the activity and its options | `src/DependencySteward/StewardRun.cs`, `StewardSkills.cs` |
+| DependencySteward | New: schedule definition, interval parsing, reconciliation service, worker connection wrapper, and scheduled workflow | New `src/DependencySteward/StewardSchedule.cs` |
+| DependencySteward | Register the services, worker connection wrapper, and new workflow | `src/DependencySteward/Program.cs` |
+| DependencySteward | Manual workflow and shared activity; add heartbeats and share the activity options with the scheduled workflow | `src/DependencySteward/StewardRun.cs`, `StewardSkills.cs` |
 | AgentSdk | Export the new metrics | `src/AgentSdk/Observability/Telemetry.cs` |
 | AgentSdk.Contracts | No change | `src/AgentSdk/Contracts/*` |
 | gitops | Deliver cadence, add alert, remove any remaining trigger | `workloads/dependency-steward/overlays/aks-eastus2-01/dev/kustomization.yaml`, `apps/otel-backend/base/` |
 
 ## Contracts (types and APIs)
 
-No change to the 0.3.1 contracts in `src/AgentSdk/Contracts` ([`agent-framework:src/AgentSdk/Contracts/Contracts.cs:121-133`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/AgentSdk/Contracts/Contracts.cs#L121-L133)). `StewardRunWorkflow` stays unchanged for manual calls.
+No change to the 0.3.1 contracts in `src/AgentSdk/Contracts` ([`agent-framework:src/AgentSdk/Contracts/Contracts.cs:121-133`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/AgentSdk/Contracts/Contracts.cs#L121-L133)). `StewardRunWorkflow` keeps its existing behavior for manual calls; its only change is the activity `HeartbeatTimeout` below.
 
 **Measured:** a Temporal schedule stores a fixed action, and the existing workflow runs only one of the two skills. **Inferred:** the smallest way to preserve both skills in one ordered run is one internal workflow on the same steward worker:
 
@@ -105,7 +117,7 @@ internal sealed class StewardScheduledRunWorkflow
 | Spec | One `ScheduleIntervalSpec` with `Every = Interval`, `Offset = 0`, no jitter |
 | Create | `TriggerImmediately = true`, unpaused, no backfills |
 | Overlap | `ScheduleOverlapPolicy.Skip` |
-| Catch-up window | 10 seconds |
+| Catch-up window | 5 minutes |
 | Pause on failure | `false`, so one failed run does not stop later runs |
 
 **Cadence.** Read `STEWARD_SCHEDULE_INTERVAL_MINUTES` at startup. If unset, use 180. Accept whole minutes from 1 to 1440; reject anything else before the host starts. Intervals align to the Unix epoch, so the default ticks are 00:00, 03:00, ... 21:00 UTC, replacing the old :15 ticks. Gitops sets the variable directly in the `dependency-steward` container through a patch in the dev overlay, so a change rolls the pods. The restarted worker applies the new value through the upsert. No hot reload. The built-in default lets the worker ship before the gitops change.
@@ -117,15 +129,16 @@ internal sealed class StewardScheduledRunWorkflow
 - Set `WorkflowOptions.TypedSearchAttributes`: `AgentName = dependency-steward`, `SkillId = scheduled_run`. Both attributes are already registered ([`gitops:apps/temporal/base/deployment.yaml:36-40`](https://github.com/spudossity/gitops/blob/7ea7c82304af249f376ccd50ac5d870996745e66/apps/temporal/base/deployment.yaml#L36-L40)). Leave `UserId`, `SessionId`, and `ParentTaskId` unset. Temporal adds `TemporalScheduledById` and `TemporalScheduledStartTime`.
 - The scheduled workflow takes no arguments. For each skill, in order, it builds an existing `AgentTaskRequest` with `TaskId = Workflow.NewGuid()` (deterministic on replay), `CallerAgent = "dependency-steward"`, the skill ID, `Input = {}`, and `Budget = new TaskBudget(1000, 4)`. The steward activity does not read the budget ([`agent-framework:src/DependencySteward/StewardRun.cs:12-30`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/DependencySteward/StewardRun.cs#L12-L30)); the budget constructor requires positive values ([`agent-framework:src/AgentSdk/Contracts/Contracts.cs:54-78`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/src/AgentSdk/Contracts/Contracts.cs#L54-L78)). Leave `Traceparent` unset.
 - The old prompt therefore maps to two fixed calls with empty object input: triage all installed repositories and post comments, then check mirrors. The old 100,000-token budget is dropped.
-- Both calls use `RunStewardSkillActivity` with the existing 10 minute StartToClose timeout and 3 attempts. Set the workflow execution timeout to 90 minutes so a stuck run eventually ends and stops blocking later runs.
+- Both calls use `RunStewardSkillActivity` with the existing 10 minute StartToClose timeout and 3 attempts, plus a new `HeartbeatTimeout` of 60 seconds. Set the same heartbeat timeout in the manual `StewardRunWorkflow`. `StewardActivities` passes a heartbeat callback to `StewardSkills` (a no-op when skills are called directly in unit tests): heartbeat when the activity starts, once per PR in triage, and once per mirror during the mirror check. Set the workflow execution timeout to 90 minutes so a stuck run eventually ends and stops blocking later runs.
 - Return both results, which keeps the mirror check output visible in Temporal UI.
 
 ## Failure model
 
 | Failure | Behavior |
 | --- | --- |
-| Temporal unreachable at startup or later | Log and retry with backoff. The host stays up. |
+| Temporal unreachable at startup or later | `StewardTemporalWorkerService` and `StewardScheduleService` log and retry with exponential backoff capped at 60 seconds. The host stays up and recovers without a pod restart. |
 | Two replicas create the schedule together | One create succeeds and triggers one run. The other gets `ScheduleAlreadyRunningException`. |
+| Steward pod dies during an activity | Temporal detects the missing heartbeat after 60 seconds and retries the activity, up to 3 attempts. |
 | Temporal pod, cluster, or AKS restart | Temporal state is lost. The steward recreates the schedule and starts one run. Lost in-flight runs are not recovered. |
 | Invalid interval | Fail startup with an error naming `STEWARD_SCHEDULE_INTERVAL_MINUTES`. |
 | A skill fails after its retries | Record the failure. If triage fails, still run the independent mirror check. Then fail the scheduled workflow with an `ApplicationFailureException` naming the failed skills, so Temporal marks it Failed. On cancellation, stop and propagate it. |
@@ -137,7 +150,7 @@ The cluster runs on weekdays from about 08:17 to 18:23 ET in winter; the power s
 
 **Inferred from the stateless deployment:** Temporal loses the schedule, its history, and any running workflow whenever the cluster stops or is rebuilt. A catch-up window cannot recover anything from a server that starts empty. Recreating the schedule is therefore required, and `TriggerImmediately` provides exactly one run when that schedule is created. Restarting only the steward finds the existing schedule and starts nothing.
 
-Set `CatchupWindow` to 10 seconds, Temporal's minimum; the default is one year. The window only limits how late an existing schedule may start an action. It does not limit workflow execution: the steward can pick up an already started workflow when its worker becomes ready.
+Set `CatchupWindow` to 5 minutes; the default is one year. This lets an existing schedule start an action after a brief Temporal delay without replaying older missed intervals. A newly created schedule has no missed actions: when Temporal starts empty, `TriggerImmediately` starts exactly one run on creation. The window only limits how late an existing schedule may start an action. It does not limit workflow execution: the steward can pick up an already started workflow when its worker becomes ready.
 
 With `Skip`, Temporal never queues actions behind a running workflow from the same schedule. If a tick arrives while the startup run is still active, that tick is dropped. No old intervals are backfilled. A later tick that arrives after the startup run has finished starts a normal run as part of the regular cadence.
 
@@ -207,17 +220,20 @@ Keep the orchestrator's access to the steward, agent-registry discovery, and the
 ## Verification plan
 
 - **Integration tests** in `tests/DependencySteward.Tests/`, using the local Temporal server already used by `HostTests`:
-  - Starting the steward creates exactly one schedule with the expected action, interval, search attributes, Skip, and 10 second catch-up window.
+  - Starting the steward creates exactly one schedule with the expected action, interval, search attributes, Skip, and 5 minute catch-up window.
   - Restarting the steward twice leaves the same schedule, with no update and no additional run.
   - Two concurrent reconciliations against an empty server create one schedule and one initial run.
   - Changing the interval and restarting updates it. An operator pause survives a restart. Invalid interval values fail startup.
-  - Restarting the Temporal test server without restarting the steward restores the schedule and starts one run.
-  - Starting the steward before Temporal, then starting Temporal, creates the schedule without restarting the steward.
+  - Restarting the Temporal test server without restarting the steward restores the schedule. The same running worker executes exactly one run from the recreated schedule, and that workflow completes both skills.
+  - Starting the steward before Temporal, then starting Temporal, creates the schedule without restarting the steward. The steward process stays up while Temporal is down (`/healthz` healthy, `/readyz` not ready), and its worker then executes the initial run to completion.
   - Triggering the schedule with Skip while a run is blocked starts no second run.
   - The scheduled workflow runs both skills in order, and a failure in either one marks the workflow Failed after both have run.
+  - The scheduled and manual workflows both set a 60 second heartbeat timeout. Blocking an activity so that it sends no heartbeat makes Temporal retry it after that timeout.
   - Existing manual A2A tests still pass. Those tests must wait for the initial scheduled run or remove `StewardScheduleService` from their test host, because `HostTests` and `StewardRunFailureTests` assert exact comment and file-read counts ([`agent-framework:tests/DependencySteward.Tests/HostTests.cs:80-93`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/tests/DependencySteward.Tests/HostTests.cs#L80-L93), [`agent-framework:tests/DependencySteward.Tests/StewardRunFailureTests.cs:84-90`](https://github.com/spudossity/agent-framework/blob/3d922a0fc5785c6be488b711093823f6d8bb0635/tests/DependencySteward.Tests/StewardRunFailureTests.cs#L84-L90)).
-- **Reconciliation test:** a unit or integration test shows that the 60 second reconciliation is not a Temporal workflow.
-- **Cluster check:** after a cluster start, confirm one initial scheduled run and one regular tick, confirming that the 10 second catch-up window does not drop normal ticks. Confirm the alert fires in a test when the metric is overdue or absent, and returns to normal afterward.
+- **Reconciliation test** against the Temporal test server, using the steward host. Shorten the reconciliation interval in this test host only; production remains 60 seconds.
+  - Inspect the test host's configured `TemporalWorkerServiceOptions.Workflows` and assert that exactly `AgentRunWorkflow` and `StewardScheduledRunWorkflow` are registered.
+  - List all workflow executions on the server after startup, after at least three reconciliation ticks, and after restarting Temporal and then the steward. Assert each time that zero reconcile workflows exist, and that every returned workflow has type `AgentRunWorkflow` or `StewardScheduledRunWorkflow`.
+- **Cluster check:** after a cluster start, confirm one initial scheduled run and one regular tick, confirming that the 5 minute catch-up window does not drop normal ticks. Confirm the alert fires in a test when the metric is overdue or absent, and returns to normal afterward.
 - **Gitops:** build the affected kustomizations, and confirm no `dependency-steward-trigger` reference remains in gitops and no `dependency-steward-trigger` CronJob, Application, ServiceAccount, or ConfigMap remains in the cluster.
 
 ## Alternatives considered
