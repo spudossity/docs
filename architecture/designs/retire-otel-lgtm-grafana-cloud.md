@@ -55,14 +55,14 @@ After removal, the collector exports only to Grafana Cloud, and Grafana Cloud se
 | --- | --- | --- | --- |
 | infra | `modules/grafana-dashboards/` (new) | Copies of the 6 dashboard JSONs, datasource remap, `grafana_dashboard` resources | Add |
 | infra | `modules/grafana-alerting/` | `Platform` and `Gatekeeper` folders, 7 rules, contact point, notification policy | Call `grafana-dashboards`, passing folder UIDs |
-| infra | `live/_envcommon/grafana-cloud.hcl`, `live/dev/grafana-cloud/` | Grafana provider and Terragrunt wiring | None |
+| infra | `live/_envcommon/grafana-cloud.hcl`, `live/dev/grafana-cloud/` | Grafana provider and Terragrunt wiring | One-line change to `live/_envcommon/grafana-cloud.hcl:18` in the sub-issue 1 PR; `live/dev/grafana-cloud/` unchanged |
 | gitops | `clusters/aks-eastus2-01/platform/apps/otel-backend.yaml` | otel-backend Application | Prepare PR adds the finalizer; removal PR deletes the file |
 | gitops | `apps/otel-backend/base/namespace.yaml` | `observability` Namespace | Prepare PR adds `Delete=false` |
 | gitops | `apps/otel-collector/base/` | Collector, and after removal the Namespace | Removal PR moves `namespace.yaml` here |
 | gitops | `apps/otel-backend/` | otel-lgtm stack | Removal PR deletes it |
 | docs | `architecture/overview.md`, `operations/dependency-steward.md`, `architecture/designs/dependency-steward-temporal-schedule.md` | System docs | Cleanup sub-issue |
 
-Why a child module instead of a second Terragrunt unit: `modules/grafana-alerting` already owns the two folders (`main.tf:21-24,145-148`). A separate unit would need its own state and a folder lookup by title, or it would create duplicate folders. Calling the child module from `grafana-alerting` keeps one state and one owner per folder, and needs no Terragrunt change.
+Why a child module instead of a second Terragrunt unit: `modules/grafana-alerting` already owns the two folders (`main.tf:21-24,145-148`). A separate unit would need its own state and a folder lookup by title, or it would create duplicate folders. Calling the child module from `grafana-alerting` keeps one state and one owner per folder.
 
 ## Contracts (types and APIs)
 
@@ -131,6 +131,14 @@ module "dashboards" {
 }
 ```
 
+In `live/_envcommon/grafana-cloud.hcl:18`, in the same infra PR (sub-issue 1), change the current `source = "${get_repo_root()}/modules/grafana-alerting"` to:
+
+```hcl
+source = "${get_repo_root()}/modules//grafana-alerting"
+```
+
+**Measured by Code Reviewer (Terragrunt 1.2.4):** without `//`, Terragrunt copies only `modules/grafana-alerting`, and `terragrunt init` fails because `../grafana-dashboards` is missing. With `//`, it copies the whole `modules/` tree, so the sibling module resolves and both modules stay flat. **Measured (infra `f2ea9b6`):** `live/dev/grafana-cloud/terragrunt.hcl:6` is the only live unit that includes this file.
+
 Rules:
 - **Remap:** replace only `panels[].datasource.uid` through the map above. `type` and every query stay as they are. An unknown UID fails the plan at the map lookup.
 - **Dashboard UIDs:** keep the explicit UID in each JSON. Do not set the resource `uid` argument.
@@ -168,7 +176,7 @@ Between steps 1 and 3, `Delete=false` keeps the Namespace if the cascade runs be
 | --- | --- | --- |
 | 7 alert rules | Cloud, `modules/grafana-alerting`, all unpaused | Measured in Cloud. Nothing to move. |
 | Contact point and notification policy | Cloud, same module | Measured in Cloud. |
-| `StewardScheduleOverdue` | Cloud rule uses the Argo CD guard expr and `noDataState: OK` (`modules/grafana-alerting/main.tf:143,166`) | Measured in Cloud. No night or weekend paging. The in-cluster `noDataState: Alerting` copy (`rules-dependency-steward.yaml:33`) goes away with otel-lgtm. No mute timing needed, and the module has none. |
+| `StewardScheduleOverdue` | Cloud rule uses the Argo CD guard expr and `noDataState: OK` (`modules/grafana-alerting/main.tf:58,166`) | Measured in Cloud. No night or weekend paging. The in-cluster `noDataState: Alerting` copy (`rules-dependency-steward.yaml:33`) goes away with otel-lgtm. No mute timing needed, and the module has none. |
 | Telemetry export | Collector already dual-exports to Cloud | Measured in repo. Not blocking. |
 | Scrape targets | Collector `prometheus` receiver (`otel-collector-cluster.yaml:46-76`) | Unchanged. otel-lgtm is not a scrape target. |
 | Dashboards | Only in gitops until the infra PR applies | See ordering. |
@@ -185,6 +193,7 @@ Nothing must land first. The dashboards PR and the gitops PRs can run in paralle
 | Removal merged before the finalizer is live | otel-lgtm pods still run, no Application | Do not use kubectl. Lead Engineer decides; prevention is the sync gate after step 1. |
 | Namespace lacks `Delete=false` at deletion | `observability` Terminating, collector gone | Prevented by step 1 gate. |
 | Dashboard UID collision in Cloud | Apply fails with `overwrite = false` | Stop and ask Architect; do not set `overwrite = true`. |
+| Dashboard edited in the Grafana Cloud UI | The next `tofu apply` fails on a version mismatch when `overwrite = false`, because the server has a newer version (inferred from the provider schema) | Re-export the dashboard and bring the intended change into infra through a PR, or revert the UI change and re-apply. Dashboards as code in infra are the source of truth. Keep `overwrite = false`. |
 | Panel shows no data in Cloud | Visual check | Compare with the known ratio-metric gap before treating it as a remap bug. |
 | Collector export errors after dropping `otlphttp` | Collector logs, Cloud ingest | Roll back the removal PR. |
 
@@ -243,7 +252,7 @@ Rollback:
 
 ## Verification plan
 
-- **Infra:** `tofu test` in `modules/grafana-alerting` (mocked providers) asserts 6 `grafana_dashboard` resources, folder per dashboard, `overwrite = false`, and that the rendered JSON has no `"uid": "prometheus"`, `"uid": "loki"` or `"uid": "tempo"` and keeps `"uid": "temporal"`. Plan shows 6 to add, 0 to change, 0 to destroy. After apply, the Cloud API lists the 6 UIDs in the right folders.
+- **Infra:** `tofu test` in `modules/grafana-alerting` (mocked providers) asserts 6 `grafana_dashboard` resources, folder per dashboard, `overwrite = false`, and that the rendered JSON has no `"uid": "prometheus"`, `"uid": "loki"` or `"uid": "tempo"` and keeps `"uid": "temporal"`. In addition, run a real `terragrunt init` and `terragrunt plan` in `live/dev/grafana-cloud`: 6 `grafana_dashboard` creates, no changes to existing alerting resources. After apply, the Cloud API lists the 6 UIDs in the right folders, and the post-apply render check in sub-issue 1 passes.
 - **Gitops prepare:** diff touches only the two files. CI `Validate manifests` passes. Live check by Lead Engineer.
 - **Gitops removal:** `kubectl kustomize apps/otel-collector/overlays/aks-eastus2-01` renders the Namespace with `Delete=false`. `git grep -nE 'otel-lgtm|otel-backend|OTLP_BACKEND'` returns nothing outside `CHANGELOG.md`. Live: otel-backend Application and otel-lgtm pods gone, `observability` and otel-collector present, all apps Synced/Healthy, no collector export errors.
 - **Docs:** `git grep -niE 'otel-lgtm|otel-backend|localhost:3000'` in docs returns only CHANGELOG, inventory and this design.
@@ -262,10 +271,12 @@ One issue per repo per PR. Lead Engineer files them.
 
 ### 1. infra: Cloud dashboards as code
 
-Files: new `modules/grafana-dashboards/{main.tf,variables.tf,outputs.tf,versions.tf,dashboards/*.json}`; `modules/grafana-alerting/main.tf` (module call); `modules/grafana-alerting/tests/grafana_alerting.tftest.hcl` (assertions).
+Files: new `modules/grafana-dashboards/{main.tf,variables.tf,outputs.tf,versions.tf,dashboards/*.json}`; `modules/grafana-alerting/main.tf` (module call); `modules/grafana-alerting/tests/grafana_alerting.tftest.hcl` (assertions); `live/_envcommon/grafana-cloud.hcl:18` (Terragrunt source), all in the same PR.
 - Copy the 6 JSONs byte-for-byte from gitops `0dc1116`.
-- Implement the module contract above. No new folders, no Terragrunt change.
-- Accept: `tofu test` passes with the assertions in the verification plan; CI plan shows 6 adds only.
+- Implement the module contract above. No new folders. Change `live/_envcommon/grafana-cloud.hcl:18` to `source = "${get_repo_root()}/modules//grafana-alerting"` in this PR.
+- Accept: `tofu test` passes with the assertions in the verification plan.
+- Accept, before merge, in addition to the module test: a real `terragrunt init` succeeds in `live/dev/grafana-cloud`, and `terragrunt plan` there shows only the 6 `grafana_dashboard` creates plus any other intended change, with no changes to existing alerting resources. Runs: whoever has the credentials to read `grafana-cloud-sa-token` from Key Vault and the Terraform state, a builder or Lead Engineer; post the plan summary on the PR. **Measured:** PR CI (`infra/.github/workflows/ci.yml`, `tofu-verify`) has no plan job. DevOps can manually dispatch the existing `infra/.github/workflows/deploy-dev.yml` with `action: plan` and `unit: grafana-cloud` on the PR branch. Adding an automatic PR plan job would be DevOps work and is not part of this issue.
+- Accept, after apply, with the cluster on: each of the 6 dashboards loads in Grafana Cloud and its panels return data, except the known empty `k8s_pod_phase_ratio` and `k8s_container_ready_ratio` panels.
 
 ### 2. gitops: prepare otel-backend deletion
 
@@ -292,4 +303,3 @@ For Lead Engineer, live cluster state:
 2. Does `argocd-notifications-secret` in `argocd` exist with keys `lead-engineer-webhook-url` and `lead-engineer-webhook-token`? The repo only shows it is created out of band.
 3. Is any live resource in `observability` not managed by `otel-backend` or `otel-collector`?
 4. After removal, is the Namespace tracked by `otel-collector`, and are otel-collector and all apps Synced/Healthy?
-5. After the infra apply, do the 6 dashboards render in Cloud, apart from the known ratio-metric panels?
