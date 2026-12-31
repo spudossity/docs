@@ -56,7 +56,7 @@ When CI fails on an open same-repo `claude/*` PR, `spudossity-release[bot]` post
 
 - **Limits:** The handback posts exactly one comment per head SHA and at most 3 per PR. After the third, the next failure gets one notice to Lead Engineer with no `@claude`, and nothing more is posted on that PR. A re-run on the same SHA doesn't post again; a new push gets a new SHA and can get its own comment, within the cap.
 - **Conclusions:** Only a `failure` conclusion hands back. `timed_out` and `cancelled` don't.
-- **Callers:** `agent-framework`, `gitops`, `infra` and `docs` each have a `.github/workflows/ci-handback.yml` caller, pinned to actions `v0.7.0`. `.github` and `actions` have no caller.
+- **Callers:** `agent-framework`, `gitops`, `infra` and `docs` each have a `.github/workflows/ci-handback.yml` caller, pinned to a released `spudossity/actions` version. `.github` and `actions` have no caller.
 - **Backstop:** Lead Engineer's 30-minute watchdog remains the backstop for anything the handback doesn't cover.
 
 ## External Review Issue Intake
