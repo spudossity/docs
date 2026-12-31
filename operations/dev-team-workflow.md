@@ -50,6 +50,15 @@ Every Dev Team bot authenticates through its own dedicated GitHub App (`spudossi
 - **GitHub Actions policy:** Prefer actively maintained official or popular third-party actions pinned to full commit SHAs over custom shell wrapper scripts.
 - **Repo defaults:** New `spudossity` repositories default to `public`.
 
+## CI Failure Handback
+
+When CI fails on an open same-repo `claude/*` PR, `spudossity-release[bot]` posts one `@claude` comment (Persona: builder) with the failing jobs and a redacted log excerpt. It posts after the last watched workflow for that commit finishes, so a PR with two CI workflows gets one comment covering every failed workflow. Claude then fixes the failure on the PR branch. Design: [CI failure handback](../architecture/designs/ci-failure-handback.md).
+
+- **Limits:** The handback posts exactly one comment per head SHA and at most 3 per PR. After the third, the next failure gets one notice to Lead Engineer with no `@claude`, and nothing more is posted on that PR. A re-run on the same SHA doesn't post again; a new push gets a new SHA and can get its own comment, within the cap.
+- **Conclusions:** Only a `failure` conclusion hands back. `timed_out` and `cancelled` don't.
+- **Callers:** `agent-framework`, `gitops`, `infra` and `docs` each have a `.github/workflows/ci-handback.yml` caller, pinned to actions `v0.7.0`. `.github` and `actions` have no caller.
+- **Backstop:** Lead Engineer's 30-minute watchdog remains the backstop for anything the handback doesn't cover.
+
 ## External Review Issue Intake
 
 An independent team of review bots audits shipped solutions and opens GitHub issues across `spudossity` repositories.
