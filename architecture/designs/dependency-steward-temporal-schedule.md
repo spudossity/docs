@@ -178,6 +178,10 @@ Manual A2A runs are outside this schedule's overlap policy and can still run at 
 
   Grafana is in-cluster and stops with the cluster, so it does not page at nights or on weekends; a missing gauge means the steward stopped reporting; a long Temporal outage can page, which is acceptable for stateless `start-dev` Temporal.
 
+  **Cloud and in-cluster copies differ on purpose.** Do not change one to match the other.
+  - **Grafana Cloud** ([spudossity/infra#85](https://github.com/spudossity/infra/pull/85), `modules/grafana-alerting`): expr `max(steward_schedule_overdue) or on() (count(argocd_app_info) * 0 + 1 unless on() count(steward_schedule_overdue))`, `noDataState = OK`, `execErrState = Error`. Cloud keeps evaluating while AKS is stopped, so it needs the Argo CD guard to stay quiet when the whole cluster is off and still fire when the cluster is up and the steward is silent.
+  - **In-cluster otel-lgtm** (gitops `rules-dependency-steward.yaml`): `max(steward_schedule_overdue)`, `noDataState = Alerting`, `execErrState = OK`. That is safe there because in-cluster Grafana stops with the cluster. It goes away when otel-lgtm is removed.
+
 OpenTelemetry semantic conventions define `service.name` and `error.type`, but no schedule-specific metric that fits here, so the new metric names are custom. Existing Temporal server metrics are dropped unless allowlisted ([`gitops:apps/otel-collector/base/otel-collector-cluster.yaml:82-85`](https://github.com/spudossity/gitops/blob/7ea7c82304af249f376ccd50ac5d870996745e66/apps/otel-collector/base/otel-collector-cluster.yaml#L82-L85)); leave that filter unchanged.
 
 ## Rollout and rollback

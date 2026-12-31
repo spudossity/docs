@@ -102,6 +102,11 @@ The steward logs an information message when it creates or updates the schedule,
 
 The Grafana rule `StewardScheduleOverdue` ([rule file](https://github.com/spudossity/gitops/blob/71a2fe79fcc605620728d8788345dd44ef2d11c4/apps/otel-backend/base/grafana/alerting/rules-dependency-steward.yaml)) fires when `max(steward_schedule_overdue) > 0` for 10 minutes. `steward_schedule_overdue` is the Prometheus name of `steward.schedule.overdue`. `noDataState` is `Alerting`, so a missing series also fires, whether or not Temporal is up. A query execution error does not fire the alert (`execErrState: OK`). The rule carries the label `notify: lead-engineer`. Grafana is in-cluster and AKS is stopped at nights and on weekends, so the alert does not page then.
 
+The Grafana Cloud copy of `StewardScheduleOverdue` differs on purpose. Do not change one to match the other.
+
+- **Grafana Cloud** ([spudossity/infra#85](https://github.com/spudossity/infra/pull/85), `modules/grafana-alerting`): expr `max(steward_schedule_overdue) or on() (count(argocd_app_info) * 0 + 1 unless on() count(steward_schedule_overdue))`, `noDataState = OK`, `execErrState = Error`. Cloud keeps evaluating while AKS is stopped, so it needs the Argo CD guard to stay quiet when the whole cluster is off and still fire when the cluster is up and the steward is silent.
+- **In-cluster otel-lgtm** (gitops `rules-dependency-steward.yaml`): `max(steward_schedule_overdue)`, `noDataState = Alerting`, `execErrState = OK`. That is safe there because in-cluster Grafana stops with the cluster. It goes away when otel-lgtm is removed.
+
 ## Idempotency
 
 Triage adds the marker `<!-- dependency-steward:v1 head=<headSha> -->` to each comment. It skips a PR when a comment by `spudossity-dependency-steward[bot]` already contains the marker for the current head. A new head commit gets a new note. Triage checks the marker on the first read and again after re-reading the PR just before posting. It does not post if the PR is closed, if the head changed, or if the comment list is truncated.
