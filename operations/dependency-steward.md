@@ -100,12 +100,7 @@ The steward exports metrics from meter `spudossity.agent_sdk`. Temporal tracing 
 
 The steward logs an information message when it creates or updates the schedule, a debug message when it is unchanged, and a warning when reconciliation fails.
 
-The Grafana rule `StewardScheduleOverdue` ([rule file](https://github.com/spudossity/gitops/blob/71a2fe79fcc605620728d8788345dd44ef2d11c4/apps/otel-backend/base/grafana/alerting/rules-dependency-steward.yaml)) fires when `max(steward_schedule_overdue) > 0` for 10 minutes. `steward_schedule_overdue` is the Prometheus name of `steward.schedule.overdue`. `noDataState` is `Alerting`, so a missing series also fires, whether or not Temporal is up. A query execution error does not fire the alert (`execErrState: OK`). The rule carries the label `notify: lead-engineer`. Grafana is in-cluster and AKS is stopped at nights and on weekends, so the alert does not page then.
-
-The Grafana Cloud copy of `StewardScheduleOverdue` differs on purpose. Do not change one to match the other.
-
-- **Grafana Cloud** ([spudossity/infra#85](https://github.com/spudossity/infra/pull/85), `modules/grafana-alerting`): expr `max(steward_schedule_overdue) or on() (count(argocd_app_info) * 0 + 1 unless on() count(steward_schedule_overdue))`, `noDataState = OK`, `execErrState = Error`. Cloud keeps evaluating while AKS is stopped, so it needs the Argo CD guard to stay quiet when the whole cluster is off and still fire when the cluster is up and the steward is silent.
-- **In-cluster otel-lgtm** (gitops `rules-dependency-steward.yaml`): `max(steward_schedule_overdue)`, `noDataState = Alerting`, `execErrState = OK`. That is safe there because in-cluster Grafana stops with the cluster. It goes away when otel-lgtm is removed.
+The Grafana Cloud rule `StewardScheduleOverdue` ([spudossity/infra#85](https://github.com/spudossity/infra/pull/85), `modules/grafana-alerting`) is the only rule. It fires for 10 minutes on expr `max(steward_schedule_overdue) or on() (count(argocd_app_info) * 0 + 1 unless on() count(steward_schedule_overdue))`, with `noDataState = OK` and `execErrState = Error`. `steward_schedule_overdue` is the Prometheus name of `steward.schedule.overdue`. Cloud keeps evaluating while AKS is stopped, so the Argo CD guard keeps the alert quiet when the whole cluster is off, and it still fires when the cluster is up and the steward is silent. The rule carries the label `notify: lead-engineer`.
 
 ## Idempotency
 
@@ -123,12 +118,12 @@ Errors for an individual PR are recorded in that run's `failed` result list, and
 
 ## Operations
 
-Run `scripts/dev-access.sh` from `spudossity/gitops` to reach the Temporal UI at `http://localhost:8233` and Grafana at `http://localhost:3000`. In Temporal, open the schedule `dependency-steward-schedule`. Its workflows can be found with `TemporalScheduledById = 'dependency-steward-schedule'`.
+Run `scripts/dev-access.sh` from `spudossity/gitops` to reach the Temporal UI at `http://localhost:8233`. In Temporal, open the schedule `dependency-steward-schedule`. Its workflows can be found with `TemporalScheduledById = 'dependency-steward-schedule'`.
 
 - **Pause or resume:** pause or unpause the schedule in the Temporal UI. Pause it rather than deleting it: the next reconciliation recreates a deleted schedule and starts a run. Pausing suppresses the overdue gauge and leaves on-demand A2A calls available. If Temporal restarts, the recreated schedule is unpaused; pause it again if needed.
 - **Trigger a run:** trigger `dependency-steward-schedule` in Temporal. Skip applies, so no new run starts while a run from the same schedule is active. For a single skill, a subset of repositories, or a dry run, send an on-demand A2A request, for example through the orchestrator.
 - **Change the interval:** edit `STEWARD_SCHEDULE_INTERVAL_MINUTES` in `workloads/dependency-steward/overlays/aks-eastus2-01/dev/kustomization.yaml`. Reconciliation overwrites interval changes made directly in Temporal.
-- **`StewardScheduleOverdue` fired:** either an unpaused schedule has started no run within its interval plus 30 minutes, or Grafana has no `steward_schedule_overdue` data. Check:
+- **`StewardScheduleOverdue` fired:** either an unpaused schedule has started no run within its interval plus 30 minutes, or the steward stopped reporting while the cluster is up. Check:
   1. `kubectl -n dependency-steward-dev get pods` and `kubectl -n dependency-steward-dev logs deploy/dependency-steward` for restarts and for the warnings `Temporal worker is not running` and `Steward schedule reconciliation failed`.
   2. Whether the Temporal pod is running: `kubectl -n temporal get pods`.
   3. The schedule in Temporal UI, including its recent actions and skipped runs. A long-running scheduled workflow causes later ticks to be skipped until it ends or reaches 90 minutes.

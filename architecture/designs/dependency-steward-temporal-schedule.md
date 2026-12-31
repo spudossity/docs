@@ -84,7 +84,7 @@ Add `StewardTemporalWorkerService`, a `BackgroundService`, only in the steward. 
 | DependencySteward | Manual workflow and shared activity; add the activity heartbeat timer and share the activity options with the scheduled workflow | `src/DependencySteward/StewardRun.cs` |
 | AgentSdk | Export the new metrics | `src/AgentSdk/Observability/Telemetry.cs` |
 | AgentSdk.Contracts | No change | `src/AgentSdk/Contracts/*` |
-| gitops | Deliver cadence, add alert, remove any remaining trigger | `workloads/dependency-steward/overlays/aks-eastus2-01/dev/kustomization.yaml`, `apps/otel-backend/base/` |
+| gitops | Deliver cadence, add alert, remove any remaining trigger | `workloads/dependency-steward/overlays/aks-eastus2-01/dev/kustomization.yaml`, the alert now lives in `infra:modules/grafana-alerting`; the in-cluster copy was removed by the in-cluster stack retirement design (Grafana Cloud only) |
 
 ## Contracts (types and APIs)
 
@@ -174,13 +174,10 @@ Manual A2A runs are outside this schedule's overlap policy and can still run at 
   - counter `steward.schedule.reconciliations`, with `steward.schedule.result` = `created`, `updated`, `unchanged`, or `failed`; set the semantic convention `error.type` on failures.
   - observable gauge `steward.schedule.overdue`: 1 when an unpaused schedule has had no action for longer than `Interval + 30 minutes`, otherwise 0. Compute it from the latest `ScheduleInfo.RecentActions`, falling back to `CreatedAt`. If Temporal remains unreachable, keep calculating from the last known time. If the initial reconciliation has not succeeded, use the time the steward started.
 - **Temporal UI:** schedule `dependency-steward-schedule` shows next actions, recent actions, and skipped counts. Workflow query: `TemporalScheduledById = 'dependency-steward-schedule'`.
-- **Alert:** add one Grafana rule, `apps/otel-backend/base/grafana/alerting/rules-dependency-steward.yaml`, register it in `apps/otel-backend/base/kustomization.yaml` ([`gitops:apps/otel-backend/base/kustomization.yaml:16-24`](https://github.com/spudossity/gitops/blob/7ea7c82304af249f376ccd50ac5d870996745e66/apps/otel-backend/base/kustomization.yaml#L16-L24)), and enable it. For the default cadence, alert when no scheduled run has started for 3 hours 30 minutes. The gauge adjusts to a changed interval. The `StewardScheduleOverdue` alert fires when `max(steward_schedule_overdue) > 0` for 10m, and a missing series alerts through `noDataState: Alerting` ([gitops#190](https://github.com/spudossity/gitops/pull/190)). Use the existing `notify: lead-engineer` label. An intentionally paused schedule suppresses the overdue gauge.
+- **Alert:** one Grafana Cloud rule, `StewardScheduleOverdue`. For the default cadence, alert when no scheduled run has started for 3 hours 30 minutes. The gauge adjusts to a changed interval. The rule fires when `max(steward_schedule_overdue) > 0` for 10m. Use the existing `notify: lead-engineer` label. An intentionally paused schedule suppresses the overdue gauge. A missing gauge means the steward stopped reporting; a long Temporal outage can page, which is acceptable for stateless `start-dev` Temporal.
 
-  Grafana is in-cluster and stops with the cluster, so it does not page at nights or on weekends; a missing gauge means the steward stopped reporting; a long Temporal outage can page, which is acceptable for stateless `start-dev` Temporal.
-
-  **Cloud and in-cluster copies differ on purpose.** Do not change one to match the other.
+  **The Cloud rule is the only rule.** The in-cluster copy (gitops `rules-dependency-steward.yaml`, [gitops#190](https://github.com/spudossity/gitops/pull/190)) is removed.
   - **Grafana Cloud** ([spudossity/infra#85](https://github.com/spudossity/infra/pull/85), `modules/grafana-alerting`): expr `max(steward_schedule_overdue) or on() (count(argocd_app_info) * 0 + 1 unless on() count(steward_schedule_overdue))`, `noDataState = OK`, `execErrState = Error`. Cloud keeps evaluating while AKS is stopped, so it needs the Argo CD guard to stay quiet when the whole cluster is off and still fire when the cluster is up and the steward is silent.
-  - **In-cluster otel-lgtm** (gitops `rules-dependency-steward.yaml`): `max(steward_schedule_overdue)`, `noDataState = Alerting`, `execErrState = OK`. That is safe there because in-cluster Grafana stops with the cluster. It goes away when otel-lgtm is removed.
 
 OpenTelemetry semantic conventions define `service.name` and `error.type`, but no schedule-specific metric that fits here, so the new metric names are custom. Existing Temporal server metrics are dropped unless allowlisted ([`gitops:apps/otel-collector/base/otel-collector-cluster.yaml:82-85`](https://github.com/spudossity/gitops/blob/7ea7c82304af249f376ccd50ac5d870996745e66/apps/otel-collector/base/otel-collector-cluster.yaml#L82-L85)); leave that filter unchanged.
 
