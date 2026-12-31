@@ -120,7 +120,7 @@ scripts/
   - `otel-collector-cluster` Prometheus receiver scrapes Argo CD, Gatekeeper, `external-secrets-metrics.external-secrets:8080` (60s, `spudossity/gitops#108`), and `temporal.temporal:9090` (30s, `spudossity/gitops#113`).
   - **Export:** `otel-collector-cluster` exports only to Grafana Cloud through `otlphttp/grafana_cloud` in all 4 pipelines: `metrics`, `logs`, `logs/k8s_events`, and `traces`. The agent collector exports only to the cluster collector.
   - **Grafana Cloud dashboards:** managed as code in `infra:modules/grafana-dashboards`. The `Platform` folder holds `Cluster & Pod Health`, `Argo CD Sync & Health`, `External Secrets`, `Temporal`, and `GenAI Agents` (uid `genai-agents`); the `Gatekeeper` folder holds `Gatekeeper Violations`.
-  - **Grafana Cloud alerting:** 7 rules in `infra:modules/grafana-alerting`. Rules labeled `notify: lead-engineer` route to contact point `lead-engineer-webhook`. Rules include:
+  - **Grafana Cloud alerting:** 7 rules in `infra:modules/grafana-alerting`. Rules labeled `notify: lead-engineer` route to contact point `lead-engineer-webhook`:
 
 | Alert | Condition | `for` |
 | --- | --- | --- |
@@ -130,6 +130,7 @@ scripts/
 | `ArgoCDAppUnhealthy` | `argocd_app_info{health_status!="Healthy"}` | `15m` |
 | `ArgoCDAppOutOfSync` | `argocd_app_info{sync_status!="Synced"}` | `15m` |
 | `StewardScheduleOverdue` | see [dependency-steward](../operations/dependency-steward.md) | `10m` |
+| `RenovateJobFailed` | see `infra:modules/grafana-alerting/main.tf` | see `infra:modules/grafana-alerting/main.tf` |
 - **Workloads (`dev-workloads` `ApplicationSet`, sync wave `5`):**
   - Discovers `workloads/*/overlays/aks-eastus2-01/dev` with Go `path.Match`-compatible exclusion `workloads/_*/overlays/*/*` (`spudossity/gitops#61`, PR `#64`), generating `dev-<app>` `Application`s targeting namespace `<app>-dev`.
   - **Agent platform Phase 2 on dev (`spudossity/gitops` PR `#136`):**

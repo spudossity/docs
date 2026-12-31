@@ -84,7 +84,7 @@ Add `StewardTemporalWorkerService`, a `BackgroundService`, only in the steward. 
 | DependencySteward | Manual workflow and shared activity; add the activity heartbeat timer and share the activity options with the scheduled workflow | `src/DependencySteward/StewardRun.cs` |
 | AgentSdk | Export the new metrics | `src/AgentSdk/Observability/Telemetry.cs` |
 | AgentSdk.Contracts | No change | `src/AgentSdk/Contracts/*` |
-| gitops | Deliver cadence, add alert, remove any remaining trigger | `workloads/dependency-steward/overlays/aks-eastus2-01/dev/kustomization.yaml`, `apps/otel-backend/base/` |
+| gitops | Deliver cadence, add alert, remove any remaining trigger | `workloads/dependency-steward/overlays/aks-eastus2-01/dev/kustomization.yaml`, the alert now lives in `infra:modules/grafana-alerting`; the in-cluster copy was removed by the in-cluster stack retirement design (Grafana Cloud only) |
 
 ## Contracts (types and APIs)
 
