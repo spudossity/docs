@@ -14,7 +14,7 @@ The org webhook doesn't deliver `workflow_run` events, so a red CI run on a Clau
 
 **Measured:** GitHub Actions itself does deliver `workflow_run`. The `OTel Export` runs [53001498618](https://github.com/spudossity/agent-framework/actions/runs/53001498618) and [53001467198](https://github.com/spudossity/agent-framework/actions/runs/53001467198) exported those two failed PR runs within seconds of completion. Only the org webhook misses the event, so a workflow can react to it.
 
-**Measured:** all 6 repos call `spudossity/actions/.github/workflows/claude.yml` at `f3119da` (v0.6.3) from `.github/workflows/claude.yml`. The job `if:` (lines 35-52) and `allowed_bots` (line 88) allow six bots: architect, builder, devops, lead-engineer, qa, reviewer. `GITHUB_TOKEN` comments don't start workflows, so the handback must be posted as an App.
+**Measured:** 5 repos (agent-framework, gitops, infra, docs and `.github`) call `spudossity/actions/.github/workflows/claude.yml` at `f3119da` (v0.6.3) from `.github/workflows/claude.yml`. In `spudossity/actions`, that file is itself the reusable workflow and has no caller. The job `if:` (lines 35-52) and `allowed_bots` (line 88) allow six bots: architect, builder, devops, lead-engineer, qa, reviewer. `GITHUB_TOKEN` comments don't start workflows, so the handback must be posted as an App.
 
 ## Goals and non-goals
 
@@ -26,8 +26,8 @@ The org webhook doesn't deliver `workflow_run` events, so a red CI run on a Clau
 
 | # | Point | Decision | Why |
 | --- | --- | --- | --- |
-| 1 | Trigger | `workflow_run: completed` in one new caller per repo, listing that repo's PR CI workflows by `name`. Not a final `if: failure()` job in each CI workflow. | One new file per repo, and no CI workflow changes. `workflow_run` runs the caller from the default branch, so PR code can't change the handback logic or reach its secrets through the workflow file. It fires for same-repo PR runs (measured above). Latency is seconds. A renamed workflow silently drops out of the list; the caller's list is reviewed with any rename, and the watchdog stays as the backstop. The in-CI job would edit every CI file, run PR-branch workflow code, and still be one run per workflow. |
-| 2 | State | Hidden markers in PR comments. Dedupe per head SHA, one comment per SHA. `concurrency: ci-handback-pr-<number>`, `cancel-in-progress: false`. | No database, and the cluster is stateless. `workflow_run` fires once per workflow, and agent-framework has two PR workflows. A run exits if any watched workflow run for the same head SHA is still queued or in progress. The last one to finish posts, and it lists every failed watched run for that SHA. The concurrency group serializes simultaneous finishers, so the second sees the marker. |
+| 1 | Trigger | `workflow_run: completed` in one new caller per repo, listing that repo's PR CI workflows by `name`. Every completion triggers the caller, whatever its conclusion; the caller doesn't filter on `conclusion`. Only the reusable workflow inspects conclusions, after all watched runs for the SHA have finished. Not a final `if: failure()` job in each CI workflow. | One new file per repo, and no CI workflow changes. `workflow_run` runs the caller from the default branch, so PR code can't change the handback logic or reach its secrets through the workflow file. It fires for same-repo PR runs (measured above). Latency is seconds. **Inferred cost:** running on successful completions is cheap. The caller can skip branches outside `claude/*` and non-`pull_request` events before starting a job. For an eligible run on a SHA with no failures, the job makes only a few `GITHUB_TOKEN` API reads of the PR and the runs for that SHA; it downloads no logs and mints no App token. A renamed workflow silently drops out of the list; the caller's list is reviewed with any rename, and the watchdog stays as the backstop. The in-CI job would edit every CI file, run PR-branch workflow code, and still be one run per workflow. |
+| 2 | State | Hidden markers in PR comments. Dedupe per head SHA, one comment per SHA. `concurrency: ci-handback-pr-<number>`, `cancel-in-progress: false`. The last watched run to finish posts once if any watched run failed; see Steps below. | No database, and the cluster is stateless. `workflow_run` fires once per workflow, and agent-framework has two PR workflows. Waiting for the last completion, regardless of that run's conclusion, covers the case where `ci` fails and `build-push` succeeds later. The concurrency group serializes simultaneous finishers, so the second sees the marker. |
 | 3 | Claude running | Don't skip and don't wait. Post anyway. | A Claude run that is already going started before this comment and won't read it. Skipping would drop the handback. A second Claude run on the same branch is serialized by the cap, and Claude works from the branch head. |
 | 4 | Identity | Reuse `spudossity-release` (`spudossity-release[bot]`) and the existing org secrets `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`, which are visible to all repos. Mint a token limited to `permission-pull-requests: write` in the current repo. Allowlist change below. | Justin's decision. The App and its secrets already exist, so no setup is needed. Risks of reusing it are in Security and identity. |
 | 5 | Log safety | Failed jobs only, failed steps only. At most 3 jobs, the last 30 lines and 2,000 characters per job, 6,000 characters per comment. Redact, then fence as a `text` block. Strip `<!--` from excerpts so a log can't forge a marker. | GitHub masks registered secrets as `***`, but not derived values. Logs come from PR code and are untrusted input to Claude. |
@@ -44,7 +44,7 @@ Add `"spudossity-release[bot]"` to both lists:
 - line 52, the job `if:` actor list
 - line 88, `allowed_bots`
 
-Nothing else in the reusable `claude.yml` changes. Each caller repo also bumps its own `.github/workflows/claude.yml` pin to `v0.7.0`, because that pin determines which allowlist applies. The `issues: opened` path doesn't matter here, because the handback is a PR comment.
+Nothing else in the reusable `claude.yml` changes. The four repos with a Claude caller and a handback caller (agent-framework, gitops, infra and docs) also bump their own `.github/workflows/claude.yml` pin to `v0.7.0`, because that pin determines which allowlist applies. The `issues: opened` path doesn't matter here, because the handback is a PR comment.
 
 ### Caller workflows by repo
 
@@ -76,7 +76,7 @@ Each match becomes `[REDACTED]`.
 
 ```mermaid
 flowchart LR
-    CI[PR CI workflow completed: failure] -->|workflow_run| C[caller .github/workflows/ci-handback.yml]
+    CI[PR CI workflow completed: any conclusion] -->|workflow_run| C[caller .github/workflows/ci-handback.yml]
     C --> R[actions reusable ci-handback.yml]
     R -->|GITHUB_TOKEN: runs, jobs, logs| G[GitHub API]
     R -->|App token| P[PR comment with @claude]
@@ -105,9 +105,8 @@ Secrets: `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY`. The caller passes both exp
 
 **Measured:** `GET /apps/spudossity-release` returns slug `spudossity-release` (App ID 6372827), and its bot user is `spudossity-release[bot]`. Its installation permissions are contents, issues and pull requests write, plus metadata read. The same two secret names are declared in `actions/.github/workflows/release.yml:25-29` and passed by `actions/.github/workflows/release-repo.yml:17-18` and by `.github/workflows/release.yml:16-17` in agent-framework, gitops, infra, docs and `.github`.
 
-Eligibility, all required, otherwise no-op:
+Eligibility applies to every conclusion. All of the following are required; otherwise it's a no-op:
 
-- `workflow_run.conclusion == 'failure'`
 - `workflow_run.event == 'pull_request'`
 - `workflow_run.head_repository.full_name == github.repository`
 - `workflow_run.head_branch` starts with `claude/`
@@ -118,7 +117,31 @@ Markers, written by the handback workflow as `spudossity-release[bot]`:
 - handback: `<!-- ci-handback sha=<40-hex sha> n=<k> -->`
 - cap notice: `<!-- ci-handback-cap -->`
 
-Only comments authored by `spudossity-release[bot]` count, so nobody else can change the count by quoting a marker. Release-please comments don't contain these markers.
+Only comments whose author has `user.login == 'spudossity-release[bot]'` and `user.type == 'Bot'` count, so nobody else can change the count by quoting a marker. Release-please comments don't contain these markers.
+
+### Steps
+
+The reusable workflow runs these steps on every eligible completion:
+
+```text
+1. If the run is not eligible (event, repository, branch, open PR, current head SHA): exit.
+2. runs = GET /repos/{owner}/{repo}/actions/runs?head_sha=<sha>&event=pull_request, paginated;
+   keep only runs whose workflow is in the watched list.
+3. If any of these runs has status other than completed (queued, in_progress, waiting, pending, requested): exit.
+4. For each run, use its latest attempt (GET /repos/{owner}/{repo}/actions/runs/{run_id}).
+   If a re-run has started and that attempt isn't completed: exit.
+5. failed = runs whose latest attempt concluded failure.
+   If failed is empty: exit.
+6. Read PR comments. Count markers only from user.login == 'spudossity-release[bot]' and user.type == 'Bot'.
+   If a handback marker exists for this SHA, or a cap notice exists: exit.
+7. Only now mint the scoped App token.
+   If 3 handback markers exist: post the cap notice.
+   Otherwise: collect failed jobs and redacted logs from all failed runs, and post one handback comment.
+```
+
+The caller sets the per-PR concurrency group at workflow level with `cancel-in-progress: false`, keyed by `github.event.workflow_run.head_branch` (the head branch identifies the one open PR). If two finishers race, the concurrency group runs them one after the other; the second re-reads the PR comments, sees the first one's marker, and exits.
+
+**Re-runs.** If a re-run attempt fails on the same SHA after a handback was posted, the SHA marker dedupes it and no new comment is posted. This is intended. A new push gives a new SHA, which can get its own handback, within the cap.
 
 ### Comment template
 
@@ -154,12 +177,23 @@ Cap notice, posted once:
 
 ## Permissions and pinning
 
-Caller, top level and job:
+Caller, top level and job. The caller has no condition on the run's conclusion:
 
 ```yaml
+on:
+  workflow_run:
+    workflows: ["ci", "build-push"]  # agent-framework; see the table above for other repos
+    types: [completed]
+
 permissions: {}
+
+concurrency:
+  group: ci-handback-pr-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
 jobs:
   handback:
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository && startsWith(github.event.workflow_run.head_branch, 'claude/')
     permissions:
       actions: read
       contents: read
@@ -204,10 +238,11 @@ The logic lives in one `github-script` step. No checkout of PR code.
 | Logs expired or unreadable | Post the comment with the table and "log unavailable". |
 | No PR, PR closed, or fork PR | No-op. |
 | Run is for an older SHA than the PR head | No-op. A newer run will finish later. |
-| Conclusion is `cancelled`, `timed_out`, or `skipped` | No-op. Only `failure` is handed back. |
-| Marker already exists for this SHA | No-op. |
+| The triggering run is `success`, `cancelled`, `timed_out`, `skipped`, or `failure` | Evaluate all watched runs for the SHA, using each run's latest attempt. If this is the last finisher and any run failed, post once covering all failed runs. If none failed, exit. Only a `failure` conclusion counts as a failure. |
+| Marker already exists for this SHA, including after a failed re-run or when two finishers race | No-op. Intended; a new push gives a new SHA. |
 | Cap notice already exists | No-op. |
-| Another watched run for this SHA is still running | No-op. The last finisher posts. |
+| Listing runs for the SHA fails | Job fails. No comment. Watchdog backstop. |
+| Another watched run for this SHA is queued or in progress | No-op. The last finisher, whatever its conclusion, checks all watched runs. |
 | Handback comment posted | Starts `claude.yml` through `issue_comment`. It doesn't start the handback workflow, which only listens to `workflow_run` of the listed CI workflows. |
 
 Loop: a Claude push starts CI, a failure posts one comment, and that comment starts Claude. Each cycle adds one marker, so a PR gets at most 3 cycles, then one cap notice.
@@ -244,7 +279,7 @@ Each run logs its decision: no-op reason, posted handback `n`, or cap notice. No
 ## Rollout and rollback
 
 1. actions: reusable workflow, allowlist change, release `v0.7.0`. No new App or secret is needed.
-2. One caller PR per repo with PR CI. In agent-framework, gitops, infra and docs, the same PR bumps `.github/workflows/claude.yml` to `v0.7.0`. actions#56 only adds the handback caller, because `spudossity/actions` has no Claude caller.
+2. One caller PR per repo with PR CI. In agent-framework, gitops, infra and docs, the same PR bumps `.github/workflows/claude.yml` to `v0.7.0`. **Measured:** actions#56 only adds the handback caller, because `spudossity/actions/.github/workflows/claude.yml` only declares `on: workflow_call`, and no workflow in that repo calls it, either by a pinned SHA or by a local `./.github/workflows/claude.yml` reference. There is no pin to bump. Merging the allowlist change in actions#55 updates the reusable definition, but nothing in `spudossity/actions` responds to `@claude` comments there.
 3. Rollback: delete the caller file, which stops the handback. Don't remove the org secrets, because releases use them.
 
 ## Verification plan
@@ -252,6 +287,9 @@ Each run logs its decision: no-op reason, posted handback `n`, or cap notice. No
 - A test PR from a `claude/handback-test-*` branch with a deliberately failing check. Expect exactly one comment, authored by `spudossity-release[bot]`, and expect a `claude.yml` run to start from it.
 - Push a second failing commit. Expect a second comment with `n=2`. Repeat until the cap notice appears, and check that later failures post nothing.
 - In agent-framework, fail both `ci` and `build-push` on one SHA. Expect one comment listing both.
+- In agent-framework, `ci` fails, then `build-push` succeeds later on the same SHA. Expect exactly one comment, listing `ci`.
+- In agent-framework, both `ci` and `build-push` succeed. Expect no comment and no App token.
+- Re-run a failed workflow on a SHA that already has a handback, and let it fail again. Expect no second comment.
 - A failing run on a non-`claude/` branch posts nothing.
 - Check the comment for redaction with a test that prints a fake token-shaped string.
 
@@ -267,12 +305,12 @@ Parent: [spudossity/.github#62](https://github.com/spudossity/.github/issues/62)
 | 4 | [gitops#216](https://github.com/spudossity/gitops/issues/216) | Add CI handback caller | [actions#55](https://github.com/spudossity/actions/issues/55) |
 | 5 | [infra#96](https://github.com/spudossity/infra/issues/96) | Add CI handback caller | [actions#55](https://github.com/spudossity/actions/issues/55) |
 | 6 | [docs#53](https://github.com/spudossity/docs/issues/53) | Add CI handback caller | [actions#55](https://github.com/spudossity/actions/issues/55) |
-| 7 | [actions#56](https://github.com/spudossity/actions/issues/56) | Add CI handback caller | [actions#55](https://github.com/spudossity/actions/issues/55) |
+| 7 | [actions#56](https://github.com/spudossity/actions/issues/56) | Add CI handback caller (no Claude pin bump: the actions repo has only the reusable `claude.yml` and no Claude caller) | [actions#55](https://github.com/spudossity/actions/issues/55) |
 | 8 | [docs#54](https://github.com/spudossity/docs/issues/54) | Document CI handback in dev-team workflow | [agent-framework#116](https://github.com/spudossity/agent-framework/issues/116), [gitops#216](https://github.com/spudossity/gitops/issues/216), [infra#96](https://github.com/spudossity/infra/issues/96), [docs#53](https://github.com/spudossity/docs/issues/53), [actions#56](https://github.com/spudossity/actions/issues/56) |
 
 Acceptance for actions#55: actionlint passes; the reusable workflow declares only the three read permissions; both allowlists contain `spudossity-release[bot]`; the minted token requests only `permission-pull-requests: write`; `v0.7.0` is released.
 
-Acceptance for each caller: the file matches the caller contract, pins the `v0.7.0` SHA, lists the workflows in the table above, and CI passes. In agent-framework, gitops, infra and docs, the same PR bumps `.github/workflows/claude.yml` to `v0.7.0`.
+Acceptance for each caller: the file matches the caller contract, pins the `v0.7.0` SHA, lists the workflows in the table above, and CI passes. In agent-framework, gitops, infra and docs, the same PR bumps `.github/workflows/claude.yml` to `v0.7.0`. For actions#56, no pin bump; leave `actions/.github/workflows/claude.yml` unchanged.
 
 ## Open questions
 
