@@ -130,7 +130,7 @@ scripts/
 | `ArgoCDAppUnhealthy` | `argocd_app_info{health_status!="Healthy"}` | `15m` |
 | `ArgoCDAppOutOfSync` | `argocd_app_info{sync_status!="Synced"}` | `15m` |
 | `StewardScheduleOverdue` | see [dependency-steward](../operations/dependency-steward.md) | `10m` |
-| `RenovateJobFailed` | see `infra:modules/grafana-alerting/main.tf` | see `infra:modules/grafana-alerting/main.tf` |
+| `RenovateJobFailed` | Loki k8s Warning event, reason `BackoffLimitExceeded` or `DeadlineExceeded`, on a Job in the `renovate` namespace within 15m | `0s` |
 - **Workloads (`dev-workloads` `ApplicationSet`, sync wave `5`):**
   - Discovers `workloads/*/overlays/aks-eastus2-01/dev` with Go `path.Match`-compatible exclusion `workloads/_*/overlays/*/*` (`spudossity/gitops#61`, PR `#64`), generating `dev-<app>` `Application`s targeting namespace `<app>-dev`.
   - **Agent platform Phase 2 on dev (`spudossity/gitops` PR `#136`):**
