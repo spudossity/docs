@@ -56,7 +56,7 @@ Nothing else in the reusable `claude.yml` changes. The four repos with a Claude 
 | gitops | `["CI"]` | `mirror-images.yml` has no `name:` and runs on PRs only for `mirror/images.yaml`. Excluded: an image import failure isn't a code fix. |
 | infra | `["CI"]` | Deploys are manual. |
 | docs | `["CI"]` | |
-| actions | `["CI"]` | |
+| actions | none | The actions repo has no Claude caller, so it gets no handback caller. |
 | .github | none | No CI workflow. No caller. |
 
 ### Redaction
@@ -89,7 +89,7 @@ flowchart LR
 | Module | Owns | File |
 | --- | --- | --- |
 | Reusable handback | Eligibility, SHA settling, dedupe, cap, log excerpt, comment | `spudossity/actions/.github/workflows/ci-handback.yml` (new) |
-| Caller | Trigger list, concurrency, permissions, secrets | `.github/workflows/ci-handback.yml` in each repo with PR CI (new) |
+| Caller | Trigger list, concurrency, permissions, secrets | `.github/workflows/ci-handback.yml` in agent-framework, gitops, infra and docs (new) |
 | Claude allowlist | Which bots may start Claude | `spudossity/actions/.github/workflows/claude.yml:52,88` |
 
 ## Contracts
@@ -279,7 +279,7 @@ Each run logs its decision: no-op reason, posted handback `n`, or cap notice. No
 ## Rollout and rollback
 
 1. actions: reusable workflow, allowlist change, release `v0.7.0`. No new App or secret is needed.
-2. One caller PR per repo with PR CI. In agent-framework, gitops, infra and docs, the same PR bumps `.github/workflows/claude.yml` to `v0.7.0`. **Measured:** actions#56 only adds the handback caller, because `spudossity/actions/.github/workflows/claude.yml` only declares `on: workflow_call`, and no workflow in that repo calls it, either by a pinned SHA or by a local `./.github/workflows/claude.yml` reference. There is no pin to bump. Merging the allowlist change in actions#55 updates the reusable definition, but nothing in `spudossity/actions` responds to `@claude` comments there.
+2. Four caller PRs, one each in agent-framework, gitops, infra and docs. Each PR also bumps that repo's `.github/workflows/claude.yml` to `v0.7.0`.
 3. Rollback: delete the caller file, which stops the handback. Don't remove the org secrets, because releases use them.
 
 ## Verification plan
@@ -305,12 +305,11 @@ Parent: [spudossity/.github#62](https://github.com/spudossity/.github/issues/62)
 | 4 | [gitops#216](https://github.com/spudossity/gitops/issues/216) | Add CI handback caller | [actions#55](https://github.com/spudossity/actions/issues/55) |
 | 5 | [infra#96](https://github.com/spudossity/infra/issues/96) | Add CI handback caller | [actions#55](https://github.com/spudossity/actions/issues/55) |
 | 6 | [docs#53](https://github.com/spudossity/docs/issues/53) | Add CI handback caller | [actions#55](https://github.com/spudossity/actions/issues/55) |
-| 7 | [actions#56](https://github.com/spudossity/actions/issues/56) | Add CI handback caller (no Claude pin bump: the actions repo has only the reusable `claude.yml` and no Claude caller) | [actions#55](https://github.com/spudossity/actions/issues/55) |
-| 8 | [docs#54](https://github.com/spudossity/docs/issues/54) | Document CI handback in dev-team workflow | [agent-framework#116](https://github.com/spudossity/agent-framework/issues/116), [gitops#216](https://github.com/spudossity/gitops/issues/216), [infra#96](https://github.com/spudossity/infra/issues/96), [docs#53](https://github.com/spudossity/docs/issues/53), [actions#56](https://github.com/spudossity/actions/issues/56) |
+| 7 | [docs#54](https://github.com/spudossity/docs/issues/54) | Document CI handback in dev-team workflow | [agent-framework#116](https://github.com/spudossity/agent-framework/issues/116), [gitops#216](https://github.com/spudossity/gitops/issues/216), [infra#96](https://github.com/spudossity/infra/issues/96), [docs#53](https://github.com/spudossity/docs/issues/53) |
 
 Acceptance for actions#55: actionlint passes; the reusable workflow declares only the three read permissions; both allowlists contain `spudossity-release[bot]`; the minted token requests only `permission-pull-requests: write`; `v0.7.0` is released.
 
-Acceptance for each caller: the file matches the caller contract, pins the `v0.7.0` SHA, lists the workflows in the table above, and CI passes. In agent-framework, gitops, infra and docs, the same PR bumps `.github/workflows/claude.yml` to `v0.7.0`. For actions#56, no pin bump; leave `actions/.github/workflows/claude.yml` unchanged.
+Acceptance for each caller: the file matches the caller contract, pins the `v0.7.0` SHA, lists the workflows in the table above, and CI passes. In agent-framework, gitops, infra and docs, the same PR bumps `.github/workflows/claude.yml` to `v0.7.0`.
 
 ## Open questions
 
