@@ -84,10 +84,10 @@ clusters/aks-eastus2-01/     # Region-numbered AKS cluster key (platform add-ons
 │   ├── projects/            # AppProjects (platform, agents, domain-namespaces, default)
 │   └── apps/                # Env-free platform Applications (argocd, argocd-network-policy, projects, gatekeeper*, cert-manager, external-secrets*, otel-*, temporal, renovate)
 └── dev/
-    ├── namespaces/          # Workload namespaces (<app>-dev: agent-registry, cluster-meta, mcp-gateway, orchestrator, specialist)
-    └── apps/                # dev-namespaces Application + dev-workloads ApplicationSet
+    ├── namespaces/          # Workload namespaces <app>-dev (agent-registry, cluster-meta, dependency-steward, mcp-gateway, orchestrator, specialist), kustomization.yaml, and one *-dev-quota.yaml (ResourceQuota + LimitRange) per namespace
+    └── apps/                # dev-namespaces Application (project domain-namespaces) + dev-workloads ApplicationSet (project agents)
 apps/<addon>/                # Platform add-ons: base/ + cluster-scoped overlays/aks-eastus2-01/ (incl. agent-platform-rbac, external-secrets, temporal, renovate)
-workloads/<app>/             # App workloads: base/ + cluster+env-scoped overlays/aks-eastus2-01/<env>/ (agent-registry, cluster-meta, mcp-gateway, orchestrator, specialist)
+workloads/<app>/             # App workloads: base/ + cluster+env-scoped overlays/aks-eastus2-01/<env>/ (agent-registry, cluster-meta, dependency-steward, mcp-gateway, orchestrator, specialist; each has a domain.json)
 mirror/
 └── images.yaml              # Allowlist of upstream platform images mirrored to crspudossity.azurecr.io/mirror/...
 scripts/
@@ -132,7 +132,7 @@ scripts/
 | `StewardScheduleOverdue` | see [dependency-steward](../operations/dependency-steward.md) | `10m` |
 | `RenovateJobFailed` | Loki k8s Warning event, reason `BackoffLimitExceeded` or `DeadlineExceeded`, on a Job in the `renovate` namespace within 15m | `0s` |
 - **Workloads (`dev-workloads` `ApplicationSet`, sync wave `5`):**
-  - Discovers `workloads/*/overlays/aks-eastus2-01/dev` with Go `path.Match`-compatible exclusion `workloads/_*/overlays/*/*` (`spudossity/gitops#61`, PR `#64`), generating `dev-<app>` `Application`s targeting namespace `<app>-dev`.
+  - All 6 workloads (`agent-registry`, `cluster-meta`, `dependency-steward`, `mcp-gateway`, `orchestrator`, `specialist`) are in domain `agents` via `workloads/<app>/domain.json`. The ApplicationSet sets `spec.project: agents` and `spudossity.io/domain: agents` (see [Domain Boundaries](#domain-boundaries)). It lists the overlay paths `workloads/<app>/overlays/aks-eastus2-01/dev` explicitly, one `path:` per app, and keeps the Go `path.Match`-compatible `_template` exclusion `workloads/_*/overlays/*/*` (`spudossity/gitops#61`, PR `#64`), generating `dev-<app>` `Application`s targeting namespace `<app>-dev`.
   - **Agent platform Phase 2 on dev (`spudossity/gitops` PR `#136`):**
     - `agent-registry` in `agent-registry-dev` (`workloads/agent-registry/`), ServiceAccount `agent-registry` with automounted token. Env: `AGENT_LABEL_SELECTOR=spudossity.io/component=agent`, `REGISTRY_POLL_INTERVAL_SECONDS=30`, `REGISTRY_STALE_TTL_SECONDS=180`. The `orchestrator` and `specialist` Services carry `spudossity.io/component: agent`.
     - `apps/agent-platform-rbac/` (platform `Application` `agent-platform-rbac`, wave `4`): `ClusterRole` `agent-registry-services-reader` (`services` `get`/`list`/`watch`) bound to `agent-registry-dev/agent-registry`; `ClusterRole` `mcp-gateway-tokenreviewer` (`tokenreviews` `create`) bound to `mcp-gateway-dev/mcp-gateway`.
@@ -167,12 +167,12 @@ A domain is a named boundary for a group of workloads. Rationale, rejected optio
 
 ### NetworkPolicy baseline and guard
 
-- **Baseline:** `workloads/_template/base/networkpolicy.yaml` is `default-deny` (`podSelector: {}`, Ingress and Egress) with egress to DNS in `kube-system`, the cluster OTel collector on TCP 4317, and TCP 443 to the internet with private ranges excluded. Temporal, MCP and A2A egress are opt-in per workload, with named peers. Cross-domain traffic is denied because no allowed peer is in another domain; do not add a domain-wide allow.
+- **Baseline:** `workloads/_template/base/networkpolicy.yaml` is `default-deny` (`podSelector: {}`, Ingress and Egress) with no ingress and only two egress allows: DNS in `kube-system` (UDP/TCP 53) and the cluster OTel collector in `observability` (TCP 4317). Temporal, MCP, A2A and internet egress go in each workload's own NetworkPolicy, naming each peer. The v1 internet rule (TCP 443 to `0.0.0.0/0` except RFC1918 and link-local ranges) is opt-in per workload; `orchestrator`, `specialist` and `mcp-gateway` use it. Cross-domain traffic is denied because no allowed peer is in another domain; do not add a domain-wide allow.
 - **Guard:** `scripts/check-gator.py` renders every workload overlay in CI and fails when:
   - a pod lacks a matching `NetworkPolicy` for both Ingress and Egress (a `CiliumNetworkPolicy` never counts as coverage);
   - a rule has no peers, an empty rule or empty selector (`{}`), a `matchExpressions` namespace selector, unrestricted `0.0.0.0/0` egress, or any ingress `0.0.0.0/0`;
   - a `CiliumClusterwideNetworkPolicy` exists, or a `CiliumNetworkPolicy` is anything but kube-apiserver egress on TCP 443 (an empty `specs` fails).
-- **Private endpoints:** the internet rule excludes RFC1918, so a workload using one adds an explicit `ipBlock` for that subnet CIDR in its own policy.
+- **Private endpoints:** the v1 internet rule excludes RFC1918, so a workload using one adds an explicit `ipBlock` for that subnet CIDR in its own policy.
 
 ### Quota and LimitRange defaults
 
