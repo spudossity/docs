@@ -20,13 +20,13 @@ The audit in .github#64 is confirmed, with one correction.
 | **Correction:** all 6 agent workloads already ship an ingress+egress NetworkPolicy that selects their pods, so each is already default-deny with explicit allows. Only a workload copied from the template starts open. | `workloads/<app>/base/networkpolicy.yaml` for all 6 | measured |
 | No ResourceQuota or LimitRange exists for workloads. The only ResourceQuota is inside the Gatekeeper upstream manifest. | repo-wide grep | measured |
 | `block-persistent-disks` denies PVCs, StatefulSets with `volumeClaimTemplates`, and Pod volumes backed by `persistentVolumeClaim`, `ephemeral`, `azureDisk`, `azureFile` or `csi`. Its only exception mechanism is `excludedNamespaces`, set to `kube-system`, `kube-public`, `kube-node-lease`. | `apps/gatekeeper-policies/base/constraints/block-persistent-disks.yaml:19-22`, `apps/gatekeeper-policies/base/templates/block-persistent-disks.yaml` | measured |
-| A network policy engine is enabled: `network_plugin = azure`, `network_plugin_mode = overlay`, `network_policy = cilium`, `network_data_plane = cilium`. NetworkPolicies and CiliumNetworkPolicies are enforced. | infra `modules/aks/main.tf:73-77`, asserted in `modules/aks/tests/aks.tftest.hcl:85-88` | measured |
+| A network policy engine is enabled: `network_plugin = azure`, `network_plugin_mode = overlay`, `network_policy = cilium`, `network_data_plane = cilium`. NetworkPolicies and CiliumNetworkPolicies are enforced. No custom VNet or subnet is configured; AKS uses its managed VNet (IPv4-only). | infra `modules/aks/main.tf:73-83`, asserted in `modules/aks/tests/aks.tftest.hcl:85-88` | measured |
 | Temporal admits gRPC 7233 from namespaces labeled `spudossity.io/domain: workloads`. | `apps/temporal/base/networkpolicy.yaml:14-21` | measured |
 | CI already renders every workload overlay and checks it with gator, and validates Applications, ApplicationSets and AppProjects. | `.github/workflows/ci.yml:157-192`, `scripts/check-gator.py`, `scripts/validate-applications.py` | measured |
 
 ## Goals and non-goals
 
-Goals: a domain is a named boundary. Each domain gets its own AppProject limited to its namespaces, a namespace label that policies select on, default-deny networking for new workloads, a per-namespace quota, a guard that a workload namespace has a NetworkPolicy, and a recorded decision on stateful domains. The 6 agent workloads move into the `agents` domain without downtime.
+Goals: a domain is a named boundary. Each domain gets its own AppProject limited to its namespaces, a namespace label that policies select on, default-deny networking for new workloads, a per-namespace quota that workloads cannot edit, a guard that every workload pod has an ingress and egress NetworkPolicy, and a recorded decision on stateful domains. The 6 agent workloads move into the `agents` domain without downtime.
 
 Non-goals: designing Odoo or any ERP; adding a database; FQDN egress policy; per-domain alerting rules; changing the platform add-ons' own isolation.
 
@@ -49,13 +49,13 @@ Non-goals: designing Odoo or any ERP; adding a database; FQDN egress policy; per
 - `sourceRepos`: `https://github.com/spudossity/gitops.git` only, no wildcards or negations.
 - `destinations`: one explicit entry per namespace of the domain, server `https://kubernetes.default.svc`: `agent-registry-dev`, `cluster-meta-dev`, `dependency-steward-dev`, `mcp-gateway-dev`, `orchestrator-dev`, `specialist-dev`. No `*` and no negations. A new app in the domain adds its namespace here in the same PR that adds the namespace.
 - `clusterResourceWhitelist: []`.
-- `namespaceResourceBlacklist`: `argoproj.io/*`, same as `apps`. Nothing more is needed: ResourceQuota, LimitRange and NetworkPolicy are namespaced and belong to the workload.
+- `namespaceResourceBlacklist`: `argoproj.io/*`, plus core `ResourceQuota` and `LimitRange` (`{group: '', kind: ResourceQuota}`, `{group: '', kind: LimitRange}`). Workloads cannot create, modify, or delete their own namespace quotas; quota ownership lives in `AppProject/domain-namespaces` (see ResourceQuota and LimitRange below).
 
 **Project selection: one ApplicationSet per domain, with explicit overlay paths.** Turn `dev-workloads` into the `agents` ApplicationSet, keeping its name in `clusters/aks-eastus2-01/dev/apps/workloads.yaml`. Its directories generator lists the 6 overlays explicitly, one `path:` per app, keeps the `_template` exclusion, and sets `spec.project: agents` and `spudossity.io/domain: agents`. A new app adds one `path:` line. A new domain adds one ApplicationSet and one AppProject.
 
 Rejected: a matrix of the directories generator and a files generator reading `domain.json`. The matrix pairs every directory with every file unless a join key matches, and the two generators share no natural key (inferred from Argo CD generator semantics). The explicit list needs no join and is readable in review. `domain.json` stays as the workload's declaration, and CI checks that the ApplicationSet listing an app uses the project named in its `domain.json`.
 
-The validator `scripts/validate-applications.py:339-340` currently requires any ApplicationSet that scans `workloads/` to set `spec.project: apps`. It must change to: the project equals the domain of every listed overlay, read from `domain.json`.
+The validator `scripts/validate-applications.py:330-335` currently requires any ApplicationSet that scans `workloads/` to set `spec.project: apps`. It must change to: the project equals the domain of every listed overlay, read from `domain.json`.
 
 ## Labels
 
@@ -65,7 +65,7 @@ The validator `scripts/validate-applications.py:339-340` currently requires any 
 | Application `dev-<app>` | `spudossity.io/domain: <domain>`, `spudossity.io/alerts: enabled` | ApplicationSet template |
 | Pods | no domain label | not needed: cross-namespace policy selects namespaces |
 
-Enforcement is CI, not Gatekeeper. `scripts/validate-applications.py` does not read namespace manifests or `domain.json` today; extend it to discover `clusters/*/dev/namespaces/*.yaml` and `workloads/*/domain.json` itself, so the CI workflow file does not change. It checks: every namespace in `clusters/*/dev/namespaces/` has a domain label; the label equals `workloads/<app>/domain.json`; the namespace is a destination of AppProject `<domain>` and of no other domain project; each app overlay is listed in exactly one domain ApplicationSet whose project is that domain. A Gatekeeper required-label constraint would add a template and constraint for a property that only Git writes, and namespaces are written only by the `platform` project. CI is the smaller guard.
+Enforcement is CI, not Gatekeeper. `scripts/validate-applications.py` does not read namespace manifests or `domain.json` today; extend it to discover `clusters/*/dev/namespaces/*.yaml` and `workloads/*/domain.json` itself, so the CI workflow file does not change. It checks: every namespace in `clusters/*/dev/namespaces/` has a domain label; the label equals `workloads/<app>/domain.json`; the namespace is a destination of AppProject `<domain>` and of no other domain project; each app overlay is listed in exactly one domain ApplicationSet whose project is that domain. A Gatekeeper required-label constraint would add a template and constraint for a property that only Git writes, and namespaces are written only by `domain-namespaces`. CI is the smaller guard.
 
 NetworkPolicy and alerting use: Temporal selects the domain label (below). Argo CD notifications select `spudossity.io/alerts!=disabled` (`bootstrap/argocd/values.yaml:97`), not the domain, so alerting is unchanged. Per-domain alert routing is out of scope.
 
@@ -99,17 +99,70 @@ Cross-domain traffic is denied by default because a default-deny policy allows n
 
 Internet egress: plain NetworkPolicy cannot match hostnames, and Cilium FQDN policy is not in use (inferred: no `toFQDNs` in the repo). The existing rule, `0.0.0.0/0` on TCP 443 minus private and link-local ranges, is accepted for v1. It stops egress into the cluster and node network but not to an arbitrary public host.
 
-Azure endpoints: no workload pod egress to Azure is declared, so the template adds none. A future domain that needs one uses the same 443 internet rule.
+Azure endpoints and private endpoints: no workload pod egress to Azure is declared today, so the template adds none. Public Azure endpoints can use the v1 TCP 443 internet rule. **Private endpoints:** Azure Private Endpoints allocate RFC1918 VNet IPs, which the v1 `0.0.0.0/0` `except` list blocks (inferred from CIDR exclusion). No custom VNet or subnet exists in `spudossity/infra` today (measured: `modules/aks/main.tf:73-83` uses AKS-managed networking). Any future workload using a private endpoint (for example TCP 443 or 5432) must add an explicit `ipBlock` egress allow for that private endpoint's subnet CIDR in its own NetworkPolicy.
 
-## Guard: every workload namespace has a NetworkPolicy
+## Guard: every workload pod has a NetworkPolicy
 
 | Option | Assessment |
 | --- | --- |
 | (a) Referential Gatekeeper constraint with sync | Needs a `Config` sync of NetworkPolicy, and a namespace is created before its workload syncs (namespaces are wave 0, workloads wave 5), so admission races. Also checks the cluster, not the PR. |
-| (b) CI check on rendered overlays | `scripts/check-gator.py` already renders every `workloads/*/overlays/<cluster>/<env>`. Extend it: fail if the rendered output has no NetworkPolicy with both `Ingress` and `Egress` in `policyTypes` and an empty or matching `podSelector`. Checks the PR before merge. Git is the only writer, and Argo CD self-heals drift. |
+| (b) CI check on rendered overlays | `scripts/check-gator.py:113-125` already renders every `workloads/*/overlays/<cluster>/<env>` and expands every pod controller (`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`, `Job`, `CronJob`) into a synthesized `Pod`. Extend it with the exact pod-coverage and no-allow-all check below. Checks the PR before merge with no workflow file change. |
 | (c) Audit only | Reports, does not prevent. |
 
-Decision: **(b)**. It is the smallest option that blocks a workload without a default-deny policy. It extends a script CI already runs, so no workflow file changes. The check is on the overlay, which is what lands in the namespace.
+Decision: **(b)**. It is the smallest option that blocks an uncovered pod or allow-all policy before merge.
+
+### Specification for `scripts/check-gator.py`
+
+Run `check_network_policies(rel, docs)` on each overlay's expanded `docs` (all resources in `docs` have `metadata.namespace` set by `expand()`). Fail the overlay if any check fails:
+
+```text
+pods = [d for d in docs if d.kind == "Pod"]
+nps  = [d for d in docs if d.kind == "NetworkPolicy"]
+
+# Effective policyTypes per Kubernetes spec:
+# if spec.policyTypes is present, use it; else ["Ingress"] + (["Egress"] if spec.egress is not None else []).
+
+# 1. Reject allow-all rules on every NetworkPolicy in the overlay:
+for np in nps:
+  for rule in (np.spec.ingress or []):
+    if not rule.get("from") and not rule.get("ports"):
+      FAIL("allow-all ingress rule {}")
+    if any(peer == {} for peer in (rule.get("from") or [])) and not rule.get("ports"):
+      FAIL("allow-all ingress peer {} without ports")
+  for rule in (np.spec.egress or []):
+    if not rule.get("to") and not rule.get("ports"):
+      FAIL("allow-all egress rule {}")
+    if any(peer == {} for peer in (rule.get("to") or [])) and not rule.get("ports"):
+      FAIL("allow-all egress peer {} without ports")
+    for peer in (rule.get("to") or []):
+      ib = peer.get("ipBlock")
+      if ib and ib.get("cidr") == "0.0.0.0/0":
+        if not rule.get("ports"):
+          FAIL("0.0.0.0/0 egress without explicit ports")
+        required_except = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"}
+        if not required_except.issubset(set(ib.get("except") or [])):
+          FAIL("0.0.0.0/0 egress must exclude private and link-local CIDRs")
+
+# 2. Every rendered Pod must be covered by both Ingress and Egress policies in its namespace:
+# selector_matches(sel, labels): True if sel is {} or absent; else all matchLabels match
+# and all matchExpressions (In, NotIn, Exists, DoesNotExist) match.
+for pod in pods:
+  same_ns = [np for np in nps if np.metadata.namespace == pod.metadata.namespace]
+  matching = [np for np in same_ns if selector_matches(np.spec.podSelector, pod.metadata.labels or {})]
+  if not any("Ingress" in effective_policy_types(np) for np in matching):
+    FAIL(f"Pod {pod.metadata.name} has no Ingress NetworkPolicy")
+  if not any("Egress" in effective_policy_types(np) for np in matching):
+    FAIL(f"Pod {pod.metadata.name} has no Egress NetworkPolicy")
+```
+
+Note: the `0.0.0.0/0` egress rule allows the v1 TCP 443 internet egress pattern used by `orchestrator`, `specialist`, and `mcp-gateway` (which sets `ports: [TCP/443]` and excludes all 4 private/link-local CIDRs) while rejecting unrestricted `0.0.0.0/0` egress.
+
+Required test cases in CI (acceptance criteria):
+1. **Uncovered pod fails:** overlay with two Deployments where a NetworkPolicy selects only one.
+2. **Allow-all `[{}]` fails:** overlay with `ingress: [{}]` or `egress: [{}]`.
+3. **Unrestricted `0.0.0.0/0` egress fails:** overlay with `ipBlock: {cidr: 0.0.0.0/0}` missing `ports` or missing `except`.
+4. **Missing `Egress` fails:** overlay whose NetworkPolicy has `policyTypes: [Ingress]` only.
+5. **Covered pod passes:** overlay with default-deny (`podSelector: {}`, `policyTypes: [Ingress, Egress]`) or matching `podSelector` plus valid v1 443 `0.0.0.0/0` egress.
 
 ## ResourceQuota and LimitRange
 
@@ -124,14 +177,31 @@ Measured per-pod resources, 1 replica each:
 | orchestrator | 50m | 128Mi | 250m | 256Mi |
 | specialist | 50m | 128Mi | 250m | 256Mi |
 
-Placement: per workload namespace, because each app has its own namespace. Files live next to the namespace manifests, `clusters/aks-eastus2-01/dev/namespaces/<app>-dev-quota.yaml`, synced by `dev-namespaces` in the `platform` project. Workloads cannot edit their own quota.
+### Ownership and sync boundary
+
+Evaluated options:
+- **(a) Per-domain namespaces app in `AppProject/agents`:** rejected. Argo CD's `namespaceResourceBlacklist` applies per AppProject, not per Application, so allowing `ResourceQuota`/`LimitRange` in `agents` lets any workload Application edit its own quota.
+- **(b) Dedicated `AppProject/domain-namespaces`:** **chosen.** One small admin project (`clusters/aks-eastus2-01/platform/projects/domain-namespaces.yaml`) owns `Namespace`, `ResourceQuota`, and `LimitRange` for all workload namespaces.
+  - `sourceRepos`: `https://github.com/spudossity/gitops.git`.
+  - `destinations`: explicit list of all workload namespaces (`agent-registry-dev`, `cluster-meta-dev`, `dependency-steward-dev`, `mcp-gateway-dev`, `orchestrator-dev`, `specialist-dev`), server `https://kubernetes.default.svc`. No `*`, no platform namespaces.
+  - `clusterResourceWhitelist`: `[{group: '', kind: Namespace}]`.
+  - `namespaceResourceWhitelist`: `[{group: '', kind: ResourceQuota}, {group: '', kind: LimitRange}]`. Because this is a whitelist, `domain-namespaces` cannot deploy workloads, Services, Secrets, or NetworkPolicies.
+  - `AppProject/agents` blacklists `ResourceQuota` and `LimitRange`, so workloads cannot create or edit quotas.
+  - `AppProject/platform` stays unchanged (still limited to the 8 platform namespaces), so `validate-applications.py:291-298` is never tripped while `apps` still exists.
+- **(c) Widen `platform`:** rejected. Widening `platform` to workload namespaces mixes platform and workload destinations and trips `validate-applications.py:291-298` while `apps` exists.
+
+**Application and Kustomize layout:**
+- Move `Application/dev-namespaces` (`clusters/aks-eastus2-01/dev/apps/namespaces.yaml`) from `project: platform` to `project: domain-namespaces`, and omit `spec.destination.namespace` (replacing `namespace: argocd`, because every namespaced resource in `dev/namespaces/` sets `metadata.namespace: <app>-dev` explicitly and `Namespace` is cluster-scoped). Keep `Prune=false` and `sync-wave: "0"`.
+- Add `clusters/aks-eastus2-01/dev/namespaces/kustomization.yaml` listing the 6 `*-dev.yaml` namespaces and 6 `*-dev-quota.yaml` files (each setting `metadata.namespace: <app>-dev` on its `ResourceQuota` and `LimitRange`). Remove `directory: { exclude: '*.example' }` from `namespaces.yaml` because Kustomize includes only listed `resources:` and ignores `_template.yaml.example`.
+- CI's existing `Validate Kustomize overlays` step (`.github/workflows/ci.yml:162-170`) discovers every `kustomization.yaml` via `git ls-files`, so `kubectl kustomize clusters/aks-eastus2-01/dev/namespaces` runs automatically with no workflow edit.
+- Extend `scripts/validate-applications.py` so that when an Application omits `spec.destination.namespace`, it renders `spec.source.path` and asserts every namespaced resource sets an explicit `metadata.namespace` permitted by the Application's AppProject.
 
 Defaults for the `agents` domain, per namespace (headroom is inferred, to fit a rolling update surge of one extra pod):
 
 - ResourceQuota: `requests.cpu: 250m`, `requests.memory: 512Mi`, `limits.cpu: 1`, `limits.memory: 1Gi`, `pods: 4`.
 - LimitRange, container: default request `50m`/`64Mi`, default limit `250m`/`256Mi`.
 
-Override per domain: a domain uses its own values in its namespaces' quota files. No shared object or patch layer. A namespace that needs more changes its own file.
+Override per domain: a domain uses its own values in its namespaces' `*-quota.yaml` files. No shared object or patch layer. A namespace that needs more changes its own file.
 
 ## ADR: stateful domains
 
@@ -139,18 +209,25 @@ ADR location exists: `architecture/decisions/`. The ADR is `architecture/decisio
 
 ## Migration of the 6 agent workloads
 
+**Temporal safety invariant:** at every step of the migration, every `spudossity.io/domain` label value present on any live workload namespace must already be allowed in `apps/temporal/base/networkpolicy.yaml`. Because `dev-namespaces` (`sync-wave: "0"`) and `temporal` (`sync-wave: "3"`) are independent Applications, Temporal's accept-both change must land and sync in an earlier PR before any namespace is relabeled.
+
 Order, one gitops PR each, all in place:
 
-1. Add AppProject `agents` with the 6 destinations. Nothing references it yet.
-2. Add `domain.json` to each workload. Switch `dev-workloads` to project `agents` and label `agents`. Keep the ApplicationSet name `dev-workloads` and the generated Application names `dev-<app>`: renaming either deletes and recreates the generated Applications, and pruning would delete their resources (inferred from ApplicationSet ownership). A second domain later gets its own ApplicationSet, and its overlays are removed from this one's path list in the same PR. Changing an Application's `spec.project` is an in-place update; Argo CD does not recreate the Application's resources (inferred from Argo CD treating project as a spec field). The destination must already be permitted by `agents`, which step 1 ensures.
-3. In the same PR as step 2 or before the relabel: add `spudossity.io/domain: agents` to Temporal's ingress alongside `workloads`. Then relabel the 6 namespaces to `agents`. Doing it in this order means Temporal never rejects the agents.
-4. Add quotas and LimitRanges. Values are above current usage, so no pod is rejected.
-5. Add the template NetworkPolicy and the CI guard. The 6 agents already have policies, so nothing changes for them.
-6. Remove `workloads` from Temporal's ingress. Delete AppProject `apps` once no Application uses it.
+1. **Prerequisites (additive, zero live impact):** add `AppProject/agents` (with `ResourceQuota`/`LimitRange` blacklisted), add `AppProject/domain-namespaces` (whitelisting `Namespace`, `ResourceQuota`, `LimitRange` for the 6 `*-dev` namespaces), and update `apps/temporal/base/networkpolicy.yaml` to allow **both** `spudossity.io/domain: workloads` and `spudossity.io/domain: agents`.
+   - *Post-merge gate before step 2:* verify `projects` and `temporal` Applications are `Synced`/`Healthy` in Argo CD.
+   - *Invariant check:* live namespaces = `{workloads}`; Temporal allows `{workloads, agents}`.
+2. **Switch ApplicationSet project:** add `workloads/*/domain.json` (including `_template`), switch `dev-workloads` to `project: agents`, label `agents`, and explicit 6-overlay path list, and update `scripts/validate-applications.py` for domain projects. Keep the ApplicationSet name `dev-workloads` and generated Application names `dev-<app>`: renaming either deletes and recreates generated Applications, and pruning would delete their resources (inferred from ApplicationSet ownership). Changing `spec.project` is an in-place update once `AppProject/agents` exists (step 1).
+   - *Post-merge gate:* verify all 6 `dev-<app>` Applications are `Synced`/`Healthy` in project `agents`.
+3. **Relabel namespaces:** change `clusters/aks-eastus2-01/dev/namespaces/*.yaml` and `_template.yaml.example` from `workloads` to `agents`, update the stale `workloads` comment in `workloads/_template/base/deployment.yaml:28`, and extend `scripts/validate-applications.py` to verify namespace domain labels match `domain.json`.
+   - *Invariant check:* live namespaces = `{agents}`; Temporal allows `{workloads, agents}`. No 7233 drop occurs because Temporal already synced `agents` in step 1.
+4. **Move `dev-namespaces` and add quotas:** move `dev-namespaces` to `project: domain-namespaces` (omitting `destination.namespace`), add `clusters/aks-eastus2-01/dev/namespaces/kustomization.yaml` and the 6 `*-dev-quota.yaml` manifests, and extend `validate-applications.py` to require a quota per workload namespace and validate manifest `metadata.namespace` against AppProject destinations. Quota values exceed current usage, so no pod is rejected.
+5. **Template NetworkPolicy and CI guard:** add `workloads/_template/base/networkpolicy.yaml` and the pod-coverage + no-allow-all guard in `scripts/check-gator.py` with negative/positive tests. The 6 agents already have policies, so nothing changes for them.
+6. **Retire legacy `apps` and `workloads`:** remove `spudossity.io/domain: workloads` from `apps/temporal/base/networkpolicy.yaml`, delete `clusters/aks-eastus2-01/platform/projects/apps.yaml`, and drop the legacy `apps` branch from `scripts/validate-applications.py`.
+   - *Invariant check:* live namespaces = `{agents}`; Temporal allows `{agents}`.
 
 No pod restart is caused by a label, project, or quota change (inferred). NetworkPolicy has no audit mode. None is needed: the agents are already default-deny, and the template policy applies only to new workloads.
 
-Rollback: revert the PR. Labels and project return to `apps`/`workloads`.
+Rollback: revert the PR. Labels and project return to `apps`/`workloads`. (If rolling back step 3 after step 6, revert step 6 first so Temporal accepts `workloads` again.)
 
 Verification per workload, after each step that touches it: Application `Synced`/`Healthy` in project `agents`; namespace label `agents`; A2A calls succeed (orchestrator to specialist, specialist to mcp-gateway and cluster-meta, dependency-steward to mcp-gateway); Temporal workflows still run for orchestrator, specialist and dependency-steward; telemetry still arrives in Grafana Cloud (GenAI Agents dashboard).
 
@@ -161,12 +238,13 @@ Lead Engineer files these after this design merges. One issue, one repo, one PR.
 | # | Repo | Title | Files | Acceptance (CI-checkable) | Blocked by | Owner |
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | docs | Design: domain boundaries | `architecture/designs/domain-boundaries.md`, `architecture/decisions/0003-stateful-domains.md` | docs CI lint passes | none | Architect |
-| 2 | gitops | Domain `agents`: AppProject, ApplicationSet project, `domain.json`, validator | `platform/projects/agents.yaml`, `dev/apps/workloads.yaml`, `workloads/*/domain.json`, `scripts/validate-applications.py` | validator fails if an app's project differs from its `domain.json`, or a domain project lists a namespace of another domain; all Applications render | 1 | Claude builder |
-| 3 | gitops | Relabel namespaces to `agents`, Temporal accepts `agents` | `dev/namespaces/*.yaml`, `_template.yaml.example`, `apps/temporal/base/networkpolicy.yaml` | validator fails on a namespace whose domain label differs from `domain.json`; Temporal ingress lists `agents` | 2 | Claude builder |
-| 4 | gitops | ResourceQuota and LimitRange per workload namespace | `dev/namespaces/*-quota.yaml` | `kubectl kustomize` renders; validator fails if a workload namespace has no quota | 3 | Claude builder |
-| 5 | gitops | Template default-deny NetworkPolicy and CI guard | `workloads/_template/base/networkpolicy.yaml`, `scripts/check-gator.py` | gator step fails on a rendered workload overlay with no ingress+egress NetworkPolicy; a negative fixture proves it | 3 | Claude builder |
-| 6 | gitops | Retire `apps` project and `workloads` label value | `platform/projects/apps.yaml`, `apps/temporal/base/networkpolicy.yaml` | validator passes with no `apps` project; no manifest contains `spudossity.io/domain: workloads` | 2, 3, 4, 5 | Claude builder |
-| 7 | docs | Overview: domain boundaries | `architecture/overview.md` | docs CI passes | 6 | Claude builder |
+| 2 | gitops | Add `agents` and `domain-namespaces` AppProjects; Temporal accepts `agents` | `platform/projects/agents.yaml`, `platform/projects/domain-namespaces.yaml`, `apps/temporal/base/networkpolicy.yaml` | `validate-applications.py` passes; `agents` blacklists `ResourceQuota`/`LimitRange`; `domain-namespaces` whitelists only `Namespace`/`ResourceQuota`/`LimitRange`; Temporal ingress lists both `workloads` and `agents`. Post-merge: `projects` and `temporal` Synced/Healthy | 1 | Claude builder |
+| 3 | gitops | Switch `dev-workloads` to `agents` project with `domain.json` | `dev/apps/workloads.yaml`, `workloads/*/domain.json`, `scripts/validate-applications.py` | validator fails if an app's ApplicationSet project differs from its `domain.json` or a domain project lists another domain's namespace; all 6 Applications render under `agents` | 2 | Claude builder |
+| 4 | gitops | Relabel namespaces to `agents` and update template comment | `dev/namespaces/*.yaml`, `dev/namespaces/_template.yaml.example`, `workloads/_template/base/deployment.yaml`, `scripts/validate-applications.py` | validator fails if any namespace domain label differs from `domain.json`; all 6 namespaces carry `spudossity.io/domain: agents` | 3 | Claude builder |
+| 5 | gitops | Move `dev-namespaces` to `domain-namespaces` and add per-namespace quotas | `dev/apps/namespaces.yaml`, `dev/namespaces/kustomization.yaml`, `dev/namespaces/*-dev-quota.yaml`, `scripts/validate-applications.py` | `kubectl kustomize clusters/aks-eastus2-01/dev/namespaces` succeeds in CI; validator fails if a workload namespace has no quota or a rendered manifest targets a namespace not permitted by `domain-namespaces` | 4 | Claude builder |
+| 6 | gitops | Template default-deny NetworkPolicy and `check-gator.py` guard | `workloads/_template/base/networkpolicy.yaml`, `workloads/_template/base/kustomization.yaml`, `scripts/check-gator.py` | CI runs and passes all 5 guard test cases: uncovered pod fails, `[{}]` fails, unrestricted `0.0.0.0/0` egress fails, missing `Egress` fails, covered pod with valid v1 443 egress passes | 4 | Claude builder |
+| 7 | gitops | Retire `apps` project and `workloads` label value | `platform/projects/apps.yaml`, `apps/temporal/base/networkpolicy.yaml`, `scripts/validate-applications.py` | validator passes with no `apps` project; `git grep 'spudossity.io/domain: workloads'` returns 0 matches | 3, 4, 5, 6 | Claude builder |
+| 8 | docs | Overview: document domain boundaries | `architecture/overview.md` | docs CI passes; overview covers: (1) domain model (`spudossity.io/domain`, `domain.json`, per-domain AppProject, `domain-namespaces` quota ownership), (2) how to onboard a new domain, (3) NetworkPolicy baseline and `check-gator.py` guard, (4) per-namespace quota/LimitRange defaults, (5) link to ADR 0003 | 7 | Claude builder |
 
 No infra sub-issue: Cilium policy is already enabled, and the ADR does not provision a database.
 
@@ -176,12 +254,14 @@ No infra sub-issue: Cilium policy is already enabled, and the ADR does not provi
 | --- | --- | --- |
 | `domain.json` missing or unknown domain | CI validator | PR fails |
 | Application project not permitted for its namespace | Argo CD sync error; validator | fix destinations |
-| Namespace relabeled before Temporal allows `agents` | Temporal connection failures | order in migration; Temporal lists both during transition |
+| ApplicationSet switched before AppProject syncs | transient `OutOfSync` / unknown-project | prevented by splitting #2 and #3 with post-merge gate |
+| Namespace relabeled before Temporal allows `agents` | Temporal 7233 connection failures | prevented by landing Temporal accept-both in #2 before #4 |
+| Workload attempts to create or edit its own quota | Argo CD sync rejection (`agents` blacklist) | edit `dev/namespaces/*-dev-quota.yaml` instead |
 | Quota too small | pods Pending, `FailedCreate` events | raise that namespace's quota file |
 
 ## Security and identity
 
-No identity changes. Domain projects only read the gitops repo. Workload ServiceAccounts and RBAC are unchanged.
+No identity changes. Domain projects and `domain-namespaces` only read the gitops repo. Workload projects cannot touch `ResourceQuota` or `LimitRange`; `domain-namespaces` cannot deploy workloads. Workload ServiceAccounts and RBAC are unchanged.
 
 ## Observability
 
@@ -194,7 +274,7 @@ See migration. Each step is one revertible PR.
 ## Verification plan
 
 - CI validator checks listed in the sub-issue table.
-- Negative fixtures: wrong project, missing domain label, overlay without NetworkPolicy.
+- Negative fixtures: wrong project, missing domain label, missing quota, unpermitted manifest namespace, uncovered pod, allow-all `[{}]`, unrestricted `0.0.0.0/0` egress, missing `Egress` policyType.
 - Live checks listed under migration verification.
 
 ## Open questions
