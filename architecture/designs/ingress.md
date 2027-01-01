@@ -263,7 +263,7 @@ spec:
 
 Routing is path-based on the one hostname for now. Host-based routing comes with a custom domain and subdomains, and needs no change to this contract beyond adding `spec.hostnames`.
 
-**Path ownership.** Every rule of an app HTTPRoute must match `PathPrefix: /<app>`, where `<app>` is the workload name from `workloads/<app>/...` and the route's namespace is `<app>-dev`. A rule with no match, `PathPrefix: /`, `Exact: /`, or `RegularExpression`, is rejected. Two routes must not claim prefixes where one is a prefix of the other, including the same prefix twice. `/orchestrator` and `/orchestrator-v2` do not overlap, because the next character differs; `/orch` and `/orchestrator` do.
+**Path ownership.** Every rule of an app HTTPRoute must match `PathPrefix: /<app>`, where `<app>` is the workload name from `workloads/<app>/...` and the route's namespace is `<app>-dev`. A rule with no match, `PathPrefix: /`, `Exact: /`, or `RegularExpression`, is rejected. Two routes must not claim prefixes where one is a prefix of the other, including the same prefix twice. The overlap test is a plain string prefix ([gitops#274](https://github.com/spudossity/gitops/pull/274)), with no path-element boundary. So `/orch` and `/orchestrator` overlap, and so do `/orchestrator` and `/orchestrator-v2`. App names must not be string prefixes of each other.
 
 **Backend path.** Use `URLRewrite` `ReplacePrefixMatch: /`, so the backend sees the path with `/<app>` removed ([Gateway API spec, ReplacePrefixMatch](https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/), measured). Apps keep serving at `/`. The alternative, requiring each app to serve under `/<app>`, would change every exposed app.
 
@@ -367,9 +367,10 @@ for route in rendered objects of kind HTTPRoute:
     FAIL unless every rule matches PathPrefix /<app>, where <app> is the workload directory name
     FAIL if any rule has no match, PathPrefix /, Exact /, or a RegularExpression path
     FAIL unless every rule has URLRewrite ReplacePrefixMatch /
+    # Exception: workload games, namespace games-dev, path /games or /games/, must have NO URLRewrite; FAIL if it has one. See the games design.
     FAIL if the app namespace has no ingress NetworkPolicy peer
          namespaceSelector kubernetes.io/metadata.name == gateway on the app port
-# after all routes: FAIL if two app routes have PathPrefix values where one is a prefix of the other
+# after all routes: FAIL if two app routes have PathPrefix values where one is a string prefix of the other (plain string prefix, so /orchestrator and /orchestrator-v2 overlap)
 # After exposure, ClientTrafficPolicy/public-headers must set Strict-Transport-Security. Before exposure that policy is absent.
 
 # B. NetworkPolicy exceptions, scoped.
@@ -418,6 +419,7 @@ Tests (fixtures under the existing check-gator negative-test step, `gitops/.gith
 | 23 | HTTPRoute with a `RegularExpression` path | fail |
 | 24 | HTTPRoute whose `PathPrefix` is another app's name | fail |
 | 25 | Two HTTPRoutes with overlapping prefixes, `/orch` and `/orchestrator` | fail |
+| 25b | Two HTTPRoutes with prefixes `/orchestrator` and `/orchestrator-v2` (plain string prefix) | fail |
 | 26 | HTTPRoute missing `URLRewrite ReplacePrefixMatch: /` | fail |
 | 27 | After exposure (row 6): `ClientTrafficPolicy/public-headers` missing HSTS | fail |
 | 28 | After exposure (row 6): rendered `Gateway/public`: `http` listener `from: Same`, `https` listener `from: Selector` with `spudossity.io/domain` `In` `[agents]`. Before exposure, the rendered Gateway has only the `http` listener, `from: Same` | pass |
@@ -577,3 +579,11 @@ gitops#259 merged as `b016313`. The `gateway` Application then stayed OutOfSync 
 3. **HTTPS listener referencing a certificate that cannot be issued while the Service is ClusterIP.** The `https` listener referenced `Secret gateway/public-tls`. HTTP-01 cannot issue that Secret before exposure. Argo CD marks a Gateway listener with `ResolvedRefs=False` as Degraded.
 
 gitops#263 makes the pre-exposure Gateway HTTP-only, moves the Gateway resources to wave 2, adds the read-only cluster RBAC, and adds the PostSync cleanup hook for the leftover controller-namespace proxy objects. The `https` listener, `public-tls` reference, `agents` selector and HSTS move to the exposure step, gitops#246.
+
+## Addendum (2027-01-01): games route exception
+
+[docs#74](https://github.com/spudossity/docs/issues/74). Cross-reference for the [games design](games.md#3-route); the text above is otherwise unchanged.
+
+1. **No-rewrite exception.** The games PWA is served at `/games/` with no `URLRewrite`, so `check-gator.py` makes one exception to the rewrite rule: workload `games`, namespace `games-dev`, path `/games` or `/games/`. A games route that has a rewrite is rejected, and every other app still needs `ReplacePrefixMatch: /`. All other route checks still apply.
+2. **`https` listener selector.** The `spudossity.io/domain` selector becomes `In` `[agents, games]`, so the Gateway example and row 28 read `[agents, games]`. The `http` listener stays `from: Same`. See [domain-boundaries](domain-boundaries.md#addendum-2027-01-01-games-domain).
+3. **Overlap is a plain string prefix.** Corrected in the path ownership paragraph and the check-gator delta above ([gitops#274](https://github.com/spudossity/gitops/pull/274)). `/games/` and `/games` are one claim for this purpose.

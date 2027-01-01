@@ -366,3 +366,12 @@ See migration. Each step is one revertible PR.
 2. **Cilium policies and strict selectors.** The NetworkPolicy guard now rejects CCNPs, allows CNPs only for kube-apiserver egress on TCP 443, and treats unknown selector keys as matching nothing. The previous guard checked only `kind: NetworkPolicy`, and Cilium policies are additive ([gitops#241 Code Reviewer review](https://github.com/spudossity/gitops/pull/241#pullrequestreview-6584060954)).
 3. **LimitRange.** Every workload namespace needs both a ResourceQuota and a LimitRange (follow-up row 9). The validator previously required only the ResourceQuota ([gitops#240 Architect review](https://github.com/spudossity/gitops/pull/240#pullrequestreview-6584063080)).
 4. **Ingress cross-reference.** The ingress design's NetworkPolicy exceptions follow the same CNP/CCNP rules ([gitops#245](https://github.com/spudossity/gitops/issues/245)).
+
+## Addendum (2027-01-01): games domain
+
+[docs#74](https://github.com/spudossity/docs/issues/74). Cross-reference for the [games design](games.md#2-domain-and-admission); the text above is unchanged.
+
+1. **Second domain.** `games` is a second domain beside `agents`, for the public games hub and Sudoku. It has one workload `games`, one namespace `games-dev` labeled `spudossity.io/domain: games`, one AppProject `games` (no cluster resources, `"games": []` in `DOMAIN_CLUSTER_RESOURCES`) and one ApplicationSet `dev-games` that generates one Application. The hub and games are not agents, so the namespace is not labeled `agents`.
+2. **Same rules.** One namespace per app per env, the same ResourceQuota and LimitRange values as the `agents` defaults, and a `default-deny` NetworkPolicy with no egress and one ingress peer (form (a)) from the gateway on TCP 8080. The NetworkPolicy allowlist needs no games entry.
+3. **Shared lines.** Admission to the public Gateway adds `games` to the `https` listener selector. Temporal still admits only `agents`.
+4. **Tests.** The validator and the gateway, project and validate-applications tests derive their expectations from both domains. `scripts/test_games_footprint.py` keeps games references confined to the removal list in the games design.
