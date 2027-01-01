@@ -189,6 +189,18 @@ To override, edit that namespace's own `*-quota.yaml`; there is no shared patch 
 
 The cluster stays stateless. A domain that needs durable state uses an external managed database, and `block-persistent-disks` gets no exception: [ADR 0003](decisions/0003-stateful-domains.md) (Proposed).
 
+## Games (`spudossity/games`)
+
+Design: [games](designs/games.md). Status: rolled out. Ingress context: [ingress design](designs/ingress.md#gateway-routes-and-ownership).
+
+- **What:** a mobile-first games hub at `/games/` with Sudoku first, launching each game at `/games/<game>/`. It installs as one PWA on iPhone and Chrome for macOS, and plays offline after one online visit, because the dev cluster is stopped nights and weekends. There are no accounts or backend; saved progress is in localStorage.
+- **Delivery:** one public monorepo `spudossity/games` (TypeScript + Vite, plain DOM). One image `crspudossity.azurecr.io/apps/games:<X.Y.Z>` holds the hub and every game, released by one release-please release. Renovate bumps the tag in gitops.
+- **`games` domain:** a second domain beside `agents`. One workload `games`, one namespace `games-dev` labeled `spudossity.io/domain: games`, AppProject `games` and ApplicationSet `dev-games`. It reuses the [onboarding steps](#onboarding-a-new-domain) and the agents quota defaults. Details: [domain-boundaries addendum](designs/domain-boundaries.md#addendum-2027-01-01-games-domain).
+- **Workload:** one non-root nginx pod (1 replica, port 8080, read-only root FS), `default-deny` NetworkPolicy with no egress and one ingress peer from the gateway, no PVC.
+- **Route:** one HTTPRoute `PathPrefix /games/` on the shared hostname, admitted by adding `games` to the `https` listener selector. Unlike other apps it has **no** `URLRewrite`, so the browser URL, PWA scope and service worker scope match. `scripts/check-gator.py` carries a narrow exception for it. It does not claim `/`.
+- **TLS:** the shared public certificate moves to Let's Encrypt production before the route merges, and stays there if games is removed.
+- **Removal:** one game is one folder plus one catalog line. The whole feature has a listed footprint; the namespace and AppProject need a manual delete because pruning is disabled for them ([design](designs/games.md#removal)).
+
 ## Agent Framework (`spudossity/agent-framework`)
 
 - `main` @ `bc5163db` is the `.NET 10` multi-agent framework (`AgentFramework.slnx`, target `net10.0`): shared `src/AgentSdk` plus the services `src/Orchestrator`, `src/Specialist`, `src/ClusterMeta`, `src/McpGateway`, `src/AgentRegistry`, and `src/DependencySteward`. `src/AgentSdk` holds Temporal `AgentRunWorkflow`, the A2A server/client, the MCP Streamable HTTP client, the Microsoft Foundry model client, and OTel wiring.
