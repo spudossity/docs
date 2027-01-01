@@ -27,6 +27,7 @@ Cost (measured, Azure retail, eastus2): one static Standard IP at $0.005/hour ×
 ## Consequences
 
 - This opens the first inbound internet path to AKS. Exposure is off by default; each app opts in with an HTTPRoute label checked by CI.
+- **Amends ADR 0002.** [ADR 0002](0002-compute-aks-argocd.md) line 45 records `ClusterIP`-only access, with no extra ingress LoadBalancer or public IP, as a cost tradeoff. This ADR changes that one point on purpose: AKS gets one inbound path, a `LoadBalancer` Service on one static public IP, pinned to `gateway/public-gateway`. Everything else in ADR 0002 stays: AKS Free tier, Argo CD, and the weekday stop/start schedule. ADR 0002 is not superseded.
 - The static IP bills 24/7, including while AKS is stopped. The gateway pods stop with AKS.
 - The hostname is the Azure DNS label `<label>.eastus2.cloudapp.azure.com` until Justin buys a domain. The hostname is one gitops value.
 - TLS uses Let's Encrypt HTTP-01. A cluster rebuild loses the TLS Secret and reissues, which counts toward the duplicate certificate limit.

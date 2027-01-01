@@ -2,6 +2,7 @@
 
 - **Status:** Accepted & Implemented ([`spudossity/infra#14`](https://github.com/spudossity/infra/issues/14), [`spudossity/.github#10`](https://github.com/spudossity/.github/issues/10); `spudossity/infra` PRs `#27`, `#28`, `#30`, `#32`; `spudossity/gitops` PRs `#2`, `#8`, `#9`, `#11`)
 - **Date:** 2026-12-21
+- **Amended by:** [ADR 0004](0004-ingress-in-cluster-gateway.md), which replaces the `ClusterIP`-only access in Consequences with one opt-in inbound path on a static public IP. The rest of this ADR is unchanged.
 
 ## Context
 
