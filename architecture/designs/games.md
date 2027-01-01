@@ -1,6 +1,6 @@
 # Design: Games area (hub + Sudoku)
 
-- **Status:** Draft
+- **Status:** Accepted (rolled out)
 - **Parent Feature issue:** [spudossity/.github#66](https://github.com/spudossity/.github/issues/66)
 - **Conformance sign-off:** pending
 - **ADR:** none new. This design reuses [ADR 0002](../decisions/0002-compute-aks-argocd.md) and [ADR 0004](../decisions/0004-ingress-in-cluster-gateway.md).

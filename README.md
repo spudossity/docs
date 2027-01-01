@@ -13,7 +13,7 @@ Maintained continuously by **Architect** (`spudossity-architect[bot]`) as change
 | [`spudossity/infra`](https://github.com/spudossity/infra) | Public | Azure Infrastructure as Code (OpenTofu + Terragrunt) | `v0.3.0` |
 | [`spudossity/gitops`](https://github.com/spudossity/gitops) | Public | Argo CD HA bootstrap, app-of-apps, and cluster GitOps manifests | — |
 | [`spudossity/agent-framework`](https://github.com/spudossity/agent-framework) | Public | `.NET 10` multi-agent framework (Temporal + A2A + MCP): `AgentSdk`, `orchestrator`, `specialist`, `cluster-meta`, `mcp-gateway`, `agent-registry` | `v0.1.0` |
-| [`spudossity/games`](https://github.com/spudossity/games) | Public | Games hub and Sudoku, one installable offline PWA served at `/games/` (planned; see [design](architecture/designs/games.md)) | — |
+| [`spudossity/games`](https://github.com/spudossity/games) | Public | Games hub and Sudoku, one installable offline PWA served at `/games/` (live; see [design](architecture/designs/games.md)) | — |
 | [`spudossity/docs`](https://github.com/spudossity/docs) | Public | System documentation and Architecture Decision Records (ADRs) | — |
 
 ## Contents
