@@ -794,3 +794,43 @@ This removes the hub and every game.
 ## Open questions
 
 - None blocking. The exact proxy pod labels will be rechecked against gitops#245 when it lands.
+
+## Addendum: puzzle IDs and solved tracking (2027-01-01)
+
+Justin wants every Sudoku puzzle to have a visible id, like FreeCell game numbers, so he can type an id to replay that exact puzzle and track which puzzles he has beaten.
+
+**PuzzleId.** One level letter, a hyphen, and a 4-digit index within that level, for example `M-0421`. Letters: Beginner `B`, Easy `E`, Medium `M`, Hard `H`, Expert `X`. The letters are unique; Expert uses `X` because `E` is Easy.
+
+```ts
+type Level = "beginner" | "easy" | "medium" | "hard" | "expert";
+type PuzzleId = string & { readonly __brand: "PuzzleId" };
+function parsePuzzleId(input: string): PuzzleId | null;
+```
+
+`parsePuzzleId` trims, uppercases, matches `^[BEMHX]-\d{4}$`, and requires that the id exists in the bank. It is the only way in from the URL or from text input.
+
+**Stored id.** Each bank entry stores its id explicitly: `{id: PuzzleId, level: Level, givens: string}`. The id is never derived from array position. The bank is append-only per level: an existing id never changes its givens or level, and ids are never removed or reused. A new puzzle gets the next unused index for its level.
+
+The append-only check is a Vitest test, with no workflow change. It compares `games/sudoku/src/puzzles.json` with the committed snapshot `games/sudoku/puzzles/bank.snapshot.json`, which maps id to `{level, givens}`. It fails if a snapshot id is missing or if its level or givens changed. New ids are allowed. The snapshot is updated only by appending.
+
+**Play by id.** The id is shown during play. A "Play by ID" input shows an inline error for an unknown or malformed id and never crashes. The URL is `/games/sudoku/#/play/<id>`, and it works offline because the bank is precached. New game at a level defaults to an unsolved puzzle at that level.
+
+**Progress.** localStorage key `sudoku:progress`:
+
+```ts
+{ schemaVersion: 1, solved: Record<PuzzleId, { firstSolvedAt: string /* ISO */, bestTimeMs: number, solveCount: number }> }
+```
+
+A solve is recorded only when the board is fully correct. There is no "show solution" feature; if one is added, using it must not record a solve. Replaying a solved puzzle keeps it solved, increments `solveCount`, and sets `bestTimeMs` to the minimum. Restart resets the board, keeps the id, and does not change progress. The in-progress save stays `sudoku:puzzle:<id>`.
+
+**Picker.** A checkmark marks each solved id. Each level shows a solved count, for example `312 / 1000`.
+
+| AC | Requirement | Check |
+| --- | --- | --- |
+| AC37 | The same id always gives identical givens. | Bank and UI test |
+| AC38 | An unknown or malformed id shows an inline error and never crashes. | UI test |
+| AC39 | Solve once: `solveCount` is 1. Replay of a solved puzzle stays solved, increments `solveCount`, and keeps `bestTimeMs` as the minimum. | Storage unit test |
+| AC40 | Progress survives an app update, including a `schemaVersion` migration. | Storage migration test |
+| AC41 | The solved checkmark and the per-level counts are correct. | UI test |
+| AC42 | Play by id, checkmarks, and counts work offline. | Offline E2E |
+| AC43 | The Vitest append-only check fails if a snapshot id is missing or if its level or givens changed. New ids pass. | `games/sudoku/tests/bank.test.ts` |
