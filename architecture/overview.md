@@ -191,7 +191,7 @@ The cluster stays stateless. A domain that needs durable state uses an external 
 
 ## Games (`spudossity/games`)
 
-Design: [games](designs/games.md) (Draft). Rollout follows its sub-issue split, so check the design and gitops for what has merged. Ingress context: [ingress design](designs/ingress.md#addendum-2027-01-01-games-route-exception).
+Design: [games](designs/games.md). Status: rolled out. Ingress context: [ingress design](designs/ingress.md#gateway-routes-and-ownership).
 
 - **What:** a mobile-first games hub at `/games/` with Sudoku first, launching each game at `/games/<game>/`. It installs as one PWA on iPhone and Chrome for macOS, and plays offline after one online visit, because the dev cluster is stopped nights and weekends. There are no accounts or backend; saved progress is in localStorage.
 - **Delivery:** one public monorepo `spudossity/games` (TypeScript + Vite, plain DOM). One image `crspudossity.azurecr.io/apps/games:<X.Y.Z>` holds the hub and every game, released by one release-please release. Renovate bumps the tag in gitops.
