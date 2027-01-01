@@ -46,7 +46,7 @@ Non-goals:
 | Cluster | New domain `games`, one namespace `games-dev`, one Application, Deployment, Service and HTTPRoute |
 | Routing | `PathPrefix /games/`, Vite base `/games/`, no URL rewrite |
 | PWA | One manifest and one service worker `/games/sw.js`; precache the whole site at install |
-| Sudoku bank | Committed, at least 1,000 puzzles per level; 5 levels |
+| Sudoku bank | Committed; 7 levels with per-level counts in the small-grid addendum (originally 5 levels, 1,000 each) |
 | Saved data | localStorage, keys prefixed `<gameId>:` |
 | Shared TLS | Shared ingress certificate stays Let's Encrypt production after removal |
 
@@ -282,11 +282,11 @@ A build-time generator, `games/sudoku/scripts/generate.ts`, produces `games/sudo
 
 - Start from a seeded random solved grid. Remove cells in seeded random order, and keep a removal only if a separate backtracking solver finds exactly one solution (stop counting at two).
 - Grade each candidate with the logical solver below and keep it if that level still needs puzzles.
-- Generate **1,000 puzzles per level, 5,000 total**. 1,000 per level is a floor.
-- Store only `id`, `level`, `givens` (81 characters, `0` = empty, `1`–`9` = given) and `techniques`. No solutions are stored.
+- Generate **1,000 puzzles per 9×9 level, 5,000 total** for the original bank. 1,000 per 9×9 level is a floor. Tiny and Small follow the small-grid addendum.
+- Store only `id`, `level`, `givens` (size² characters, `0` = empty, `1`–`size` = given) and `techniques`. No solutions are stored.
 - The bank is append-only per level. Preserve every existing puzzle id, its level and its givens across releases. Never remove or replace a puzzle, and never reuse an id. New puzzles are appended with the next unused index for that level.
 
-**Difficulty ladder.** The logical solver tries techniques in the order below and restarts from the first technique after every step. The grade is the hardest technique used in that trace, with the given count separating Beginner and Easy.
+**Difficulty ladder.** The logical solver tries techniques in the order below and restarts from the first technique after every step. The grade is the hardest technique used in that trace, with the given count separating Beginner and Easy. The ladder applies to 9×9; Tiny and Small are defined in the small-grid addendum.
 
 | Level | Techniques added at this level | Rule for `grade()` |
 | --- | --- | --- |
@@ -428,13 +428,13 @@ export interface CatalogEntry {
 // games/sudoku/src/types.ts
 type Brand<T, B extends string> = T & { readonly __brand: B };
 export type Digit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
-export type CellIndex = Brand<number, "CellIndex">;     // integer 0..80, created only by parseCellIndex()
-export type Cells<T> = readonly T[] & { readonly __cells: "81" }; // length 81, created only by parseCells()
-export type Grid = Cells<Digit | null>;                 // index = row * 9 + column
+export type CellIndex = Brand<number, "CellIndex">;     // integer 0..size²-1, created only by parseCellIndex()
+export type Cells<T> = readonly T[] & { readonly __cells: "cells" }; // length size², created only by parseCells()
+export type Grid = Cells<Digit | null>;                 // index = row * size + column
 export type SolvedGrid = Cells<Digit>;
-export type GivenString = Brand<string, "GivenString">; // /^[0-9]{81}$/
+export type GivenString = Brand<string, "GivenString">; // size² characters, 0 or 1..size
 export type PuzzleId = Brand<string, "PuzzleId">;
-export type Level = "beginner" | "easy" | "medium" | "hard" | "expert";
+export type Level = "tiny" | "small" | "beginner" | "easy" | "medium" | "hard" | "expert";
 
 export type SingleTechnique = "naked-single" | "hidden-single";
 export type EliminationTechnique =
@@ -611,12 +611,12 @@ Parent: [spudossity/.github#66](https://github.com/spudossity/.github/issues/66)
 
 | # | Acceptance criterion | Verified by |
 | --- | --- | --- |
-| AC1 | At least 1,000 unique-solution puzzles per difficulty level, all precached on install with nothing fetched lazily, verified in airplane mode across every level. | Bank tests, offline E2E, live checks |
+| AC1 | At least 1,000 unique-solution puzzles per 9×9 level, plus 500 Tiny and 1,000 Small, all precached on install with nothing fetched lazily, verified in airplane mode across every level. | Bank tests, offline E2E, live checks |
 | AC2 | Chrome on macOS can install it (manifest scope /games/, 192/512 plus maskable icons, SW fetch handler) and it plays offline there, along with the iOS apple-touch meta. | Build manifest test, Chrome live check |
 | AC3 | Fully offline play after one online visit, with updates applied on the next online launch. | Offline and update E2E, live checks |
-| AC4 | CI checks that each of the 5,000 puzzles has exactly one solution. | `games/sudoku` bank test |
+| AC4 | CI checks that each puzzle in the bank has exactly one solution. | `games/sudoku` bank test |
 | AC5 | CI checks that there are no duplicate givens. Exact duplicate `givens` strings fail; symmetric or relabeled variants are not canonicalized. | Bank test |
-| AC6 | CI checks that there are exactly 1,000 puzzles per level in the initial bank, and any later bank has at least 1,000 per level. | Bank test |
+| AC6 | CI checks that there are exactly 1,000 puzzles per level in the initial bank, and any later bank has at least 1,000 per 9×9 level. | Bank test |
 | AC7 | CI recomputes `grade(puzzle)` for every puzzle with the same logical solver that `nextStep` hints use, and each stored level equals the recomputed level. | Bank test |
 | AC8 | The bank stores no solutions. The client computes a puzzle's solution once when the puzzle opens. | Bank test schema check, UI unit test |
 | AC9 | In portrait at 375×667 and larger, the full grid, the on-screen number pad, notes and undo all fit with no scroll and no horizontal overflow. | Playwright 375×667 and 390×844 |
@@ -645,7 +645,7 @@ Parent: [spudossity/.github#66](https://github.com/spudossity/.github/issues/66)
 | AC32 | After full removal, `argocd app list` shows no games Application, namespace `games-dev` is gone, and `git grep -i games` in gitops returns nothing. | QA |
 | AC33 | nginx sends `Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'` on pages, assets, redirects and errors, with no `unsafe-inline` or `unsafe-eval`. The `/games/sw.js` response has no `Service-Worker-Allowed` header. | Container header test; Playwright checks for CSP violations |
 | AC34 | Online, nginx returns 301 from `/games` to `/games/` and from `/games/<id>` to `/games/<id>/`. Offline, the service worker serves the cached game shell for a navigation to `/games/<id>`. `/games` is outside the worker scope and is never linked from the app. | Container test, offline Playwright test |
-| AC35 | QA measures client solve time in Playwright WebKit at iPhone size (375×667), offline after loading the app, across all five levels. The p95 time to compute a puzzle's solution is under 50 ms per puzzle. | WebKit performance test, QA |
+| AC35 | QA measures client solve time in Playwright WebKit at iPhone size (375×667), offline after loading the app, across all levels. The p95 time to compute a puzzle's solution is under 50 ms per puzzle. | WebKit performance test, QA |
 | AC36 | The viewport can't be zoomed with a double-tap. | Playwright, live iPhone check |
 
 AC1–AC3 follow the parent issue. AC2 uses the manifest scope `/games/` of the combined Games app; the parent issue originally named the single-game path.
@@ -802,12 +802,12 @@ Justin wants every Sudoku puzzle to have a visible id, like FreeCell game number
 **PuzzleId.** One level letter, a hyphen, and a 4-digit index within that level, for example `M-0421`. Letters: Beginner `B`, Easy `E`, Medium `M`, Hard `H`, Expert `X`. The letters are unique; Expert uses `X` because `E` is Easy.
 
 ```ts
-type Level = "beginner" | "easy" | "medium" | "hard" | "expert";
+type Level = "tiny" | "small" | "beginner" | "easy" | "medium" | "hard" | "expert";
 type PuzzleId = string & { readonly __brand: "PuzzleId" };
 function parsePuzzleId(input: string): PuzzleId | null;
 ```
 
-`parsePuzzleId` trims, uppercases, matches `^[BEMHX]-\d{4}$`, and requires that the id exists in the bank. It is the only way in from the URL or from text input.
+`parsePuzzleId` trims, uppercases, matches `^[TSBEMHX]-\d{4}$`, and requires that the id exists in the bank. It is the only way in from the URL or from text input.
 
 **Stored id.** Each bank entry stores its id explicitly: `{id: PuzzleId, level: Level, givens: string}`. The id is never derived from array position. The bank is append-only per level: an existing id never changes its givens or level, and ids are never removed or reused. A new puzzle gets the next unused index for its level.
 
@@ -834,3 +834,81 @@ A solve is recorded only when the board is fully correct. There is no "show solu
 | AC41 | The solved checkmark and the per-level counts are correct. | UI test |
 | AC42 | Play by id, checkmarks, and counts work offline. | Offline E2E |
 | AC43 | The Vitest append-only check fails if a snapshot id is missing or if its level or givens changed. New ids pass. | `games/sudoku/tests/bank.test.ts` |
+
+## Addendum: small-grid levels (2027-01-01)
+
+Beginner is still too hard for some new players, so two smaller levels come before it. Paths below are in spudossity/games, checked at `79aaadb`.
+
+**Levels and ids.** Display order in the hub and the level picker: Tiny 4×4, Small 6×6, Beginner, Easy, Medium, Hard, Expert.
+
+| Level | Label | Id letter | Grid | Box (rows × cols) | Digits | Bank | Given band |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `tiny` | Tiny 4×4 | `T` | 4×4 | 2 × 2 | 1–4 | 500 | 8–10 of 16 |
+| `small` | Small 6×6 | `S` | 6×6 | 2 × 3 | 1–6 | 1,000 | 18–22 of 36 |
+| `beginner`, `easy`, `medium`, `hard`, `expert` | unchanged | `B`, `E`, `M`, `H`, `X` | 9×9 | 3 × 3 | 1–9 | 1,000 each | unchanged |
+
+Update `Level`, `parseLevel` and `parsePuzzleIdFormat` in `games/sudoku/src/types.ts`, and `LEVELS`, `LEVEL_LETTER` and `LEVEL_LABEL` in `games/sudoku/src/bank.ts`. Reuse these constants in `games/sudoku/scripts/generate.ts`, which currently declares its own. `parsePuzzleId` in `bank.ts` remains the only entry from URL or text: it trims and uppercases as today, requires `^[TSBEMHX]-\d{4}$`, and requires the id to exist in the bank. Update the unknown-id message in `games/sudoku/src/ui.ts` to list T, S, B, E, M, H or X.
+
+**Shape.** Add to `types.ts`:
+
+```ts
+type Shape = { size: 4 | 6 | 9; boxRows: number; boxCols: number };
+const SHAPES: Record<Level, Shape> = {
+  tiny:     { size: 4, boxRows: 2, boxCols: 2 },
+  small:    { size: 6, boxRows: 2, boxCols: 3 },
+  beginner: { size: 9, boxRows: 3, boxCols: 3 },
+  easy:     { size: 9, boxRows: 3, boxCols: 3 },
+  medium:   { size: 9, boxRows: 3, boxCols: 3 },
+  hard:     { size: 9, boxRows: 3, boxCols: 3 },
+  expert:   { size: 9, boxRows: 3, boxCols: 3 },
+};
+```
+
+`Puzzle` stays `{id, level, givens, techniques}`. The shape comes from `SHAPES[puzzle.level]`. `givens` is a row-major string of length `size²`, with `0` for blanks, as `givensFromGrid` writes today; `parseGivenString` accepts only `0` and `1..size`.
+
+Pass `Shape` to parsing and validation (`types.ts`, `games/sudoku/src/bank.ts`), counting and solving (`games/sudoku/src/search.ts`), units, peers, candidates, hints and grading (`games/sudoku/src/logic.ts`), entry and cell-state checks (`games/sudoku/src/game.ts`), saved-cell validation (`games/sudoku/src/storage.ts`), and board, notes and pad rendering (`ui.ts`). Replace the duplicate peer tables in `logic.ts` and `game.ts` with units derived once per `Shape`. There are no 4×4 or 6×6 rendering, solving or generation branches. An omitted `Shape` defaults to the 9×9 shape so existing 9×9 callers and tests keep working; code that has a puzzle always passes that puzzle's shape.
+
+`grade()` currently infers the level from the givens alone. Give it the shape, and keep a data table of singles-only levels: Tiny and Small are graded as that level only when the puzzle has one solution, the given count is in its band, and every step is a naked or hidden single. Otherwise grading returns `unsolved`. The 9×9 ladder is unchanged. `games/sudoku/tests/bank.test.ts` asserts for every entry that `givens.length === size²` and every digit is in range for its level.
+
+**Generator.** Parametrize the existing seeded generator in `scripts/generate.ts` by `Shape`. Build a random full grid, choose a target within the band, and remove cells only while `countSolutions` (capped at 2) returns exactly 1. Reject and retry any puzzle outside the band or not solvable by naked and hidden singles alone. Deduplicate by givens string, including against the existing bank.
+
+The current generator returns `LEVELS.flatMap(...)` and uses one `perLevel` total. Change it to use per-level targets and to write the existing entries first, in their original order, followed by the new entries. The serialized B/E/M/H/X entries in `games/sudoku/src/puzzles.json` and `games/sudoku/puzzles/bank.snapshot.json` stay byte-identical. Only display order puts Tiny and Small first. New ids take the next free index for their letter (T-0001 onward, S-0001 onward). The snapshot only gains ids. No workflow change: the Vitest snapshot test remains the append-only check.
+
+**Measured feasibility.** A throwaway Python script with the same algorithm generated every requested puzzle at seed 20270101: 500 distinct Tiny and 1,000 distinct Small, each with a unique solution, within its band, and solvable by singles. All 1,500 attempts succeeded. It took 0.06 s for Tiny and 0.685 s for Small (0.745 s total). Serialized in the current format, the new puzzles add 154,500 bytes to `puzzles.json` (Tiny 44,500, Small 110,000) and 24,077 gzip bytes to that file (Tiny 5,093, Small 18,946; gzip level 9, measured as the increase over the current file). The snapshot adds 108,000 bytes, 23,612 gzip bytes. Both proposed counts stand, and the bank remains fully precached.
+
+**Storage.** Keep `schemaVersion: 1`. `sudoku:progress.solved` is keyed by PuzzleId, so T-/S- solves add keys. `games/sudoku/src/storage.ts` stores `sudoku:puzzle:<id>` as `state.cells`, an array of `PlayerCell` values with notes, plus undo and redo moves; it does not store a givens string. Keep that existing record and make the array length `size²`, derived from the saved id's letter through the level letter map. Validate cell indexes, digits, notes and move indexes against the same shape. No migration is needed because every existing 9×9 record already satisfies these checks and is read back unchanged. Per-level counts already come from `solvedCount` in `ui.ts` over `BY_LEVEL`; they now cover all seven levels. The bank and app ship in one precached release, so old clients never see the new ids. A rollback to an older release could still read T-/S- progress; that client treats unknown ids as a read-only record and does not overwrite it.
+
+**UI and layout.** `ui.ts` and `games/sudoku/src/sudoku.css` set the board grid, outer cell borders and box borders from `Shape`: right box border when `(col + 1) % boxCols === 0`, bottom box border when `(row + 1) % boxRows === 0`, excluding the board's outer edges. Cells divide the board width equally. At 375 pt, 4×4 cells are about 94 pt (2.25× a 9×9 cell) and 6×6 cells about 62 pt. Set digit and notes font sizes in proportion to cell size. The number pad, pencil notes and keyboard accept only 1..`size`; the pad and notes use `boxCols` columns and `boxRows` rows. Every control stays at least 44×44 pt, keeping the existing accepted exception for 9×9 board cells. Arrow-key movement uses `size`.
+
+The hub tile currently shows only a name and icon. Add an optional `levels?: readonly string[]` to `CatalogEntry` in `hub/src/catalog.ts`, list the seven labels in `hub/games.json`, and render that list in `hub/src/hub.ts`. The hub still reads only the catalog.
+
+**Default.** Keep `pickerLevel = "beginner"` in `ui.ts`. Neither the hub nor Sudoku has a suggested-for-new-players hint, so none changes.
+
+**Acceptance criteria.**
+
+| AC | Requirement | Test |
+| --- | --- | --- |
+| AC44 | Ids parse strictly: T and S are accepted only for ids in the bank; malformed and unknown ids are rejected. | `games/sudoku/tests/game.test.ts`: `AC44 small-grid ids parse strictly` |
+| AC45 | The original bank and its snapshot entries are unchanged, and the snapshot contains every old id. | `games/sudoku/tests/bank.test.ts`: `AC45 original bank and snapshot are unchanged` (original 5,000 serialized entries, pinned by SHA-256, in addition to the existing append-only tests) |
+| AC46 | Every Tiny and Small puzzle has exactly one solution. | `games/sudoku/tests/bank.test.ts`: `AC46 small-grid puzzles have one solution` |
+| AC47 | Tiny has 8–10 givens and Small has 18–22; every entry has length size² and digits in range. | `games/sudoku/tests/bank.test.ts`: `AC47 small-grid givens are within the band` |
+| AC48 | Every Tiny and Small puzzle is solvable with naked and hidden singles only. | `games/sudoku/tests/bank.test.ts`: `AC48 small-grid puzzles are solvable by singles` |
+| AC49 | The solver and grader give correct results on 4×4 and 6×6, including conflicting and multiple-solution grids. | `games/sudoku/tests/logic.test.ts`: `AC49 solver and grader handle 4x4 and 6x6` |
+| AC50 | The pad shows exactly 1..size for each level. | `games/sudoku/tests/ui.test.ts`: `AC50 pad shows digits 1 through size` |
+| AC51 | The board renders box borders from Shape. | `games/sudoku/tests/ui.test.ts`: `AC51 board renders box borders from shape` |
+| AC52 | Progress counts include Tiny and Small, and saved games resume for both. | `games/sudoku/tests/ui.test.ts`: `AC52 progress counts include tiny and small` |
+| AC53 | The hub and picker show the same level order, and play by id works offline for T- and S-. | `e2e/small-sudoku.spec.ts`: `AC53 hub and picker order and offline play by small-grid id` |
+| AC54 | At 375 pt width, Tiny and Small cells are at least 44 pt and the page has no overflow. | `e2e/small-sudoku.spec.ts`: `AC54 small-grid layout at 375pt` |
+| AC55 | Existing 9×9 tests are unchanged and passing. | `games/sudoku/tests/logic.test.ts`: `AC55 existing 9x9 behavior is unchanged`, plus the existing 9×9 suite |
+
+Some existing tests iterate the whole bank or count the whole bank: `tests/bank.test.ts` and `tests/game.test.ts` under `games/sudoku/`, and the level count in `e2e/sudoku.spec.ts`. In those tests, keep the existing assertions on the original 9×9 entries and update only the whole-bank counts and the parser loops needed to read mixed entries. Do not change tests that describe 9×9 play.
+
+**Implementation rows.** One repo (spudossity/games) and one PR per row, each about 15 minutes.
+
+| Row | Work | Depends on |
+| --- | --- | --- |
+| r1 | Add Shape and generalize `types.ts`, `search.ts`, `logic.ts`, `game.ts` and `bank.ts`. Tests: AC49, AC55. Keep the committed bank unchanged. | none |
+| r2 | Generalize `scripts/generate.ts`; append 500 Tiny and 1,000 Small puzzles and snapshot entries. Tests: AC44–AC48. | r1 |
+| r3 | Board, pad and layout; `storage.ts` validation; picker and hub order; progress counts. Tests: AC50–AC54. | r2 |
+
+Do not release r2 before r3 merges, because the pre-r3 UI can only render 9×9 boards. No r4: the measured generation time and added size are small.
