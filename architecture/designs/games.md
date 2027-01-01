@@ -73,7 +73,7 @@ flowchart LR
 
 Use one monorepo, `spudossity/games`, separate from agent-framework because it is a different domain with a different lifecycle. Deleting everything removes one repository, and deleting one game removes one folder and one catalog entry.
 
-The first proposal was a separate `spudossity/sudoku` repo, then a monorepo with one image and service worker per game. This design uses the later, smaller shape: one image (`games`) bundles the hub and every game, and one single-package release-please config produces `vX.Y.Z`. There are no per-game tags, path filters or manifest-mode releases. The trade-off is that every release, deploy and rollback covers the hub and all games together. That is acceptable at this size.
+The design uses one delivery unit: one image (`games`) bundles the hub and every game, and one single-package release-please config produces `vX.Y.Z`. There are no per-game tags, path filters or manifest-mode releases. The trade-off is that every release, deploy and rollback covers the hub and all games together. That is acceptable at this size.
 
 Mirror agent-framework's workflows (`agent-framework/.github/workflows/release.yml` and `build-push.yml`, measured):
 
@@ -85,6 +85,14 @@ Mirror agent-framework's workflows (`agent-framework/.github/workflows/release.y
 **ACR path correction (measured).** `gitops/scripts/check-image-mirror.py:25` accepts workload images only under `crspudossity.azurecr.io/(apps|agents|tools)/<name>:<tag>`. The Renovate org preset (`spudossity/.github` `default.json`) applies first-party update rules only to the same three prefixes. Publish to **`crspudossity.azurecr.io/apps/games:X.Y.Z`**. An ACR repository literally named `games` would fail CI and would need a change to both shared configs. Workload images must carry a tag; digest-only references are rejected there.
 
 **OIDC correction (measured).** The existing federated identity is bound to `repo:spudossity@370419483/agent-framework@1507085864:environment:dev` (`infra/live/_envcommon/agent-framework-identity.hcl:34`). The new repo cannot reuse it. Add an infra unit `infra/live/dev/games-identity` with its own identity `id-games-dev` and `AcrPush`, using the same module. Then create the `games` repo's `dev` environment variables and share the release App secrets with the repo.
+
+**Federated subject.** After the repo is created, read its numeric `id` and `owner.id` from the GitHub API and set exactly one federated subject:
+
+```text
+repo:spudossity@370419483/games@<games-repo-id>:environment:dev
+```
+
+GitHub uses immutable owner and repository IDs in the default `sub` claim for repositories created after July 15, 2026; a job that references an environment gets an `:environment:<name>` suffix ([GitHub OIDC reference](https://docs.github.com/en/actions/reference/security/oidc), measured). GitHub also puts the numeric ID in the separate `repository_id` claim, but a standard Azure federated credential matches the token's issuer and `sub` ([Microsoft Entra, immutable GitHub subjects](https://learn.microsoft.com/en-us/entra/workload-id/workload-identities-github-immutable-subjects), measured). Azure does not support wildcards in federated credential values ([Microsoft Entra, create a federated credential](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-create-trust), measured). The immutable `sub` therefore binds the repo ID and the `dev` environment without a custom subject template or the preview flexible-credential feature. Keep the repository's default subject settings, check `GET /repos/spudossity/games/actions/oidc/customization/sub` before applying, and restrict the `dev` environment's deployment branches to `main`. Do not add a second, name-only subject.
 
 **Image.** Multi-stage Dockerfile: build with a digest-pinned Node image, copy the site into digest-pinned `nginxinc/nginx-unprivileged`. Run as UID 101, with a read-only root filesystem, listening on 8080. Mount an `emptyDir` at `/tmp` for nginx pid and temp files. No backend. The cluster pulls only the final image from ACR.
 
@@ -179,6 +187,22 @@ No `spec.hostnames`. `/` stays unclaimed and keeps returning the Gateway's 404.
 
 Putting redirects in nginx keeps the HTTPRoute to a single PathPrefix rule, which the existing path-ownership check allows; an `Exact` rule would need another check-gator exception.
 
+**Content Security Policy.** nginx sends this header with `add_header ... always`, including on redirects and error responses:
+
+```text
+Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'
+```
+
+The three required Gateway API response headers stay on the HTTPRoute. nginx drops inherited `add_header` directives in any location that defines its own `add_header`. Put the CSP in one header snippet, include it at server level, and include it again in every location that sets its own `Cache-Control` header.
+
+No additional CSP directive is needed:
+- Vite production builds emit external script and stylesheet files. Keep all scripts and styles in external files, and use no inline `<style>`, `<script>` or event-handler attributes. Dynamic changes use CSS classes or the CSSOM (`element.style.setProperty`), which CSP permits.
+- Vite inlines assets smaller than 4 KiB as `data:` URLs by default ([Vite build options, assetsInlineLimit](https://vite.dev/config/build-options#build-assetsinlinelimit), measured). Set `build.assetsInlineLimit: 0` so icons, images and other assets remain separate same-origin files. Do not add `data:` or `blob:` to the policy.
+- Manifests, service workers and fetches fall back to `default-src` ([MDN, Content-Security-Policy](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy), measured), and all of them are same-origin.
+- `base-uri` and `object-src` close two remaining paths at no cost; `base-uri` does not fall back to `default-src`.
+
+The `/games/sw.js` response must not send `Service-Worker-Allowed`, so the worker cannot register a scope broader than `/games/`.
+
 ### 4. Hub, catalog and storage
 
 The hub owns `hub/games.json`, emitted unchanged as `/games/games.json`. Each entry is one line, so adding or removing a game is a one-line diff. The hub reads only this file. Games never read it. No runtime discovery.
@@ -207,6 +231,8 @@ One install covers every game. The hub is the only installable app. There is one
 **Fetch.** The worker handles only GET requests under `/games/`.
 
 - Navigations to `/games/` or `/games/<id>/` return that page's cached `index.html` from the current cache. Query strings and fragments do not create new cache entries.
+- A navigation to `/games/<id>` without a trailing slash, where `<id>` is a game in this release's build, is normalized by the worker by adding `/`, and the worker serves the cached `/games/<id>/` shell. All asset URLs in that shell are absolute paths under `/games/<id>/`, so the missing slash does not break them.
+- **`/games` without a trailing slash** is outside the worker's scope `/games/`, because service worker scope matching is a string prefix match. The worker never receives that navigation. Do not widen the scope to `/games`, because that would also match sibling paths such as `/games-other/`. Online, nginx returns 301 to `/games/`; offline, the browser shows its network error. The installed app starts at `/games/`, and every app link uses a trailing slash, so normal use never depends on this URL.
 - Other files under `/games/` are served from the current cache.
 - A request outside `/games/` is not handled.
 - If a file under `/games/` is missing from the cache, return 404 offline. Do not substitute another game's page.
@@ -283,7 +309,7 @@ Reject puzzles the logical solver cannot finish, so every puzzle can be solved w
 
 The earlier estimate of about 90 bytes per puzzle, or 450 KB raw, counts little beyond the 81-character grid. Ids, level names and technique lists roughly double it. The prototype puzzles were not graded by the full logical solver, so the final file may differ slightly (inferred). 987 KB is still small enough to precache, so keep the readable record shape.
 
-**Solve time.** The same prototype solved all 5,000 puzzles with a backtracking solver that picks the cell with the fewest candidates: median 0.038 ms, p95 0.138 ms, maximum 0.923 ms, total 261 ms, on an Intel Xeon running Node v24.24.0 (measured). Even if an iPhone is 10 times slower, one solve stays far below a frame (inferred). Compute the solution once when a puzzle is opened and keep it in memory. Do not store solutions.
+**Solve time.** The same prototype solved all 5,000 puzzles with a backtracking solver that picks the cell with the fewest candidates: median 0.038 ms, p95 0.138 ms, maximum 0.923 ms, total 261 ms, on an Intel Xeon running Node v24.24.0 (measured). Even if an iPhone is 10 times slower, one solve stays far below a frame (inferred). Compute the solution once when a puzzle is opened and keep it in memory. Do not store solutions. QA confirms this with the WebKit timing test in AC35.
 
 **Quotas.** Safari, including Home Screen web apps, allows an origin up to 60% of total disk space ([WebKit, Updates to Storage Policy](https://webkit.org/blog/14403/updates-to-storage-policy/), measured). Chrome allows an origin up to 60% of total disk space ([web.dev, Storage for the web](https://web.dev/articles/storage-for-the-web), measured). Even two cached versions during an update are about 2–3 MB (inferred). localStorage is much smaller, a few MB per origin; MDN states a maximum of 10 MiB for Web Storage ([MDN, Storage quotas](https://developer.mozilla.org/en-US/docs/Web/API/Storage_API/Storage_quotas_and_eviction_criteria), measured). Cap each game's undo history and save only puzzles the player has started.
 
@@ -327,7 +353,6 @@ Portrait iPhone is the primary target. The minimum viewport is 375×667 (iPhone 
 - Board cells are buttons, not text inputs, so tapping one does not open the keyboard. Any `input`, `select` or `textarea` uses a font size of at least 16px, which prevents Safari's focus zoom (inferred from Safari behavior). Controls outside the board use `touch-action: manipulation` to disable double-tap zoom there too.
 - In landscape and on desktop (from 900 px wide), the board is on the left and the toolbar and digit pad are on the right. The board size is the smaller of the available height and the width left after the side panel.
 - The hub shows a grid of large game tiles, each with an icon and name: two columns on a portrait phone, one column if larger text requires it, and more columns as the screen widens. The hub may scroll vertically if there are many games, but it never scrolls horizontally.
-
 
 ## Updates
 
@@ -587,7 +612,7 @@ Parent: [spudossity/.github#66](https://github.com/spudossity/.github/issues/66)
 | # | Acceptance criterion | Verified by |
 | --- | --- | --- |
 | AC1 | At least 1,000 unique-solution puzzles per difficulty level, all precached on install with nothing fetched lazily, verified in airplane mode across every level. | Bank tests, offline E2E, live checks |
-| AC2 | Chrome on macOS can install it (manifest scope /sudoku/, 192/512 plus maskable icons, SW fetch handler) and it plays offline there, along with the iOS apple-touch meta. | Build manifest test, Chrome live check |
+| AC2 | Chrome on macOS can install it (manifest scope /games/, 192/512 plus maskable icons, SW fetch handler) and it plays offline there, along with the iOS apple-touch meta. | Build manifest test, Chrome live check |
 | AC3 | Fully offline play after one online visit, with updates applied on the next online launch. | Offline and update E2E, live checks |
 | AC4 | CI checks that each of the 5,000 puzzles has exactly one solution. | `games/sudoku` bank test |
 | AC5 | CI checks that there are no duplicate givens. Exact duplicate `givens` strings fail; symmetric or relabeled variants are not canonicalized. | Bank test |
@@ -595,7 +620,7 @@ Parent: [spudossity/.github#66](https://github.com/spudossity/.github/issues/66)
 | AC7 | CI recomputes `grade(puzzle)` for every puzzle with the same logical solver that `nextStep` hints use, and each stored level equals the recomputed level. | Bank test |
 | AC8 | The bank stores no solutions. The client computes a puzzle's solution once when the puzzle opens. | Bank test schema check, UI unit test |
 | AC9 | In portrait at 375×667 and larger, the full grid, the on-screen number pad, notes and undo all fit with no scroll and no horizontal overflow. | Playwright 375×667 and 390×844 |
-| AC10 | Controls are ≥44pt; board cells fill the width (about 41.7pt at 375pt). The viewport can't be zoomed with a double-tap. Accepted by Lead Engineer. | Playwright, live iPhone check |
+| AC10 | Controls are ≥44pt; board cells fill the width (about 41.7pt at 375pt). | Playwright, live iPhone check; accepted by Lead Engineer |
 | AC11 | Safe-area insets are respected in standalone mode. | Viewport meta and CSS test, installed iPhone check |
 | AC12 | In landscape and on desktop, the layout adapts (pad beside the grid). | Playwright landscape and desktop |
 | AC13 | The hub is mobile-first: at 375×667 and 390×844 it shows a grid of large game tiles with no horizontal overflow, and every tile is at least 44×44 pt; desktop shows more columns. | Playwright |
@@ -618,8 +643,12 @@ Parent: [spudossity/.github#66](https://github.com/spudossity/.github/issues/66)
 | AC30 | Every artifact created by this feature is listed under Removal, and `git grep -i games` in gitops matches only the listed paths. | gitops `scripts/test_games_footprint.py` |
 | AC31 | Removing one game leaves no files, catalog entry, build output, device cache or saved data for that game, and does not change gitops or other games. | Catalog build test, update E2E, QA |
 | AC32 | After full removal, `argocd app list` shows no games Application, namespace `games-dev` is gone, and `git grep -i games` in gitops returns nothing. | QA |
+| AC33 | nginx sends `Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'` on pages, assets, redirects and errors, with no `unsafe-inline` or `unsafe-eval`. The `/games/sw.js` response has no `Service-Worker-Allowed` header. | Container header test; Playwright checks for CSP violations |
+| AC34 | Online, nginx returns 301 from `/games` to `/games/` and from `/games/<id>` to `/games/<id>/`. Offline, the service worker serves the cached game shell for a navigation to `/games/<id>`. `/games` is outside the worker scope and is never linked from the app. | Container test, offline Playwright test |
+| AC35 | QA measures client solve time in Playwright WebKit at iPhone size (375×667), offline after loading the app, across all five levels. The p95 time to compute a puzzle's solution is under 50 ms per puzzle. | WebKit performance test, QA |
+| AC36 | The viewport can't be zoomed with a double-tap. | Playwright, live iPhone check |
 
-AC1–AC3 keep the parent issue wording verbatim. AC2 was written when Sudoku was the only app; under this design its manifest scope is `/games/`, and Sudoku is reached at `/games/sudoku/`.
+AC1–AC3 follow the parent issue. AC2 uses the manifest scope `/games/` of the combined Games app; the parent issue originally named the single-game path.
 
 Sub-issue acceptance criteria use these rows by copying the relevant text verbatim.
 
@@ -629,21 +658,23 @@ Lead Engineer files these under the parent. One issue, one repo, one PR. Each is
 
 | # | Repo | Title | File pointers | Acceptance (CI) | Blocked by |
 | --- | --- | --- | --- | --- | --- |
-| 1 | games | Scaffold monorepo and hub catalog UI | Root `package.json`, `tsconfig.json`, `scripts/build.ts`, `hub/games.json`, `hub/index.html`, `hub/src/main.ts` | `tsc`, Vitest and the build pass; the build emits one site under `/games/` from the catalog; the build fails on a duplicate id or a catalog/folder mismatch; hub renders fixture tiles; AC13 | none; repo created by Lead Engineer |
-| 2 | games | Single PWA manifest, service worker and updates | `hub/sw.ts`, `hub/src/pwa.ts`, `hub/public/`, `scripts/build.ts`, `e2e/` | Build test checks manifest, icons and Apple meta (AC2); every emitted file is in the precache list; Playwright with fixture games covers AC3, AC16–AC18 and AC20–AC25 | 1 |
+| 1 | games | Scaffold monorepo and hub catalog UI | Root `package.json`, `tsconfig.json`, `scripts/build.ts`, `hub/games.json`, `hub/index.html`, `hub/src/main.ts` | `tsc`, Vitest and the build pass; the build emits one site under `/games/` from the catalog with `build.assetsInlineLimit: 0` and no inline scripts or styles; the build fails on a duplicate id or a catalog/folder mismatch; hub renders fixture tiles; AC13 | none; repo created by Lead Engineer |
+| 2 | games | Single PWA manifest, service worker and updates | `hub/sw.ts`, `hub/src/pwa.ts`, `hub/public/`, `scripts/build.ts`, `e2e/` | Build test checks manifest, icons and Apple meta (AC2); every emitted file is in the precache list; Playwright with fixture games covers AC3, AC16–AC18, AC20–AC25 and AC34 offline navigation | 1 |
 | 3 | games | Sudoku domain types, backtracking solver and singles-to-medium logical solver | `games/sudoku/src/types.ts`, `search.ts`, `logic.ts` | Unit tests for parsers, uniqueness (0, 1 and 2 solutions), and each implemented technique; `grade()` and `nextStep()` share the same trace | 1 |
 | 4 | games | Sudoku Hard and Expert techniques | `games/sudoku/src/logic.ts` | Unit tests for naked and hidden triples, X-Wing, Swordfish and XY-Wing, and for the full grading ladder | 3 |
 | 5 | games | Sudoku puzzle bank generator and committed bank | `games/sudoku/scripts/generate.ts`, `games/sudoku/src/puzzles.json` | Committed bank has 5,000 puzzles; CI runs AC4, AC5, AC6, AC7 and the storage part of AC8 | 4 |
-| 6 | games | Sudoku UI, learner features and storage; add catalog entry | `games/sudoku/index.html`, `games/sudoku/src/game.ts`, `storage.ts`, `ui.ts`, one line in `hub/games.json` | Vitest covers notes, conflicts toggle, hints, undo/redo and storage (AC19, AC26); Playwright at 375×667, 390×844, landscape and 1280×800 covers AC9–AC12 and AC14; Playwright asserts controls are ≥44pt and board cells are ≥ `floor(viewportWidth/9)` minus padding; offline E2E covers AC1 | 2, 5 |
-| 7 | infra | OIDC identity for `spudossity/games` image pushes | New `infra/live/dev/games-identity/terragrunt.hcl`, new `infra/live/_envcommon/games-identity.hcl` | `tofu-verify` passes; plan creates `id-games-dev` bound only to the new repo's `dev` environment with `AcrPush` | repo created |
-| 8 | games | Dockerfile, CI, release-please and ACR push | `Dockerfile`, `nginx/`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `release-please-config.json`, `.release-please-manifest.json`, `renovate.json` | PR CI runs type checks, unit tests, Playwright and a container build without pushing; container test checks non-root user, read-only root FS, port 8080, AC21 headers and AC28 redirects; all actions SHA-pinned; release publishes `apps/games:X.Y.Z` | 1; first release after 6 and 7 |
+| 6 | games | Sudoku UI, learner features and storage; add catalog entry | `games/sudoku/index.html`, `games/sudoku/src/game.ts`, `storage.ts`, `ui.ts`, one line in `hub/games.json` | Vitest covers notes, conflicts toggle, hints, undo/redo and storage (AC19, AC26); Playwright at 375×667, 390×844, landscape and 1280×800 covers AC9–AC12, AC14 and AC36; WebKit solve-time test covers AC35; Playwright asserts controls are ≥44pt and board cells are ≥ `floor(viewportWidth/9)` minus padding; offline E2E covers AC1 | 2, 5 |
+| 7 | infra | OIDC identity for `spudossity/games` image pushes | New `infra/live/dev/games-identity/terragrunt.hcl`, new `infra/live/_envcommon/games-identity.hcl` | `tofu-verify` passes; plan creates `id-games-dev` with `AcrPush` and exactly one federated subject, `repo:spudossity@370419483/games@<games-repo-id>:environment:dev`, using the numeric IDs read after repo creation; a negative check rejects a name-only subject; the repo uses GitHub's default immutable subject settings, and its `dev` environment allows deployments only from `main` | repo created |
+| 8 | games | Dockerfile, CI, release-please and ACR push | `Dockerfile`, `nginx/`, `.github/workflows/ci.yml`, `.github/workflows/release.yml`, `release-please-config.json`, `.release-please-manifest.json`, `renovate.json` | PR CI runs type checks, unit tests, Playwright and a container build without pushing; container test checks non-root user, read-only root FS, port 8080, AC21 headers, the exact `Content-Security-Policy` of AC33 on index, assets, redirects and 404s, absence of `Service-Worker-Allowed` on `/games/sw.js`, and AC28/AC34 redirects; all actions SHA-pinned; release publishes `apps/games:X.Y.Z` | 1; first release after 6 and 7 |
 | 9 | gitops | Let's Encrypt production issuer for the public certificate | `apps/cert-manager/overlays/aks-eastus2-01/`, `scripts/test_cert_manager.py` | Render shows `ClusterIssuer/letsencrypt` with the production server and `Certificate/public-tls` using it; `letsencrypt-staging` remains; after sync, the served certificate is trusted (AC29) | gitops#245, gitops#246 |
-| 10 | gitops | Games domain and workload | All gitops files listed under Removal | Validators, check-gator and gator pass (AC27); negative tests reject a games rewrite and another app without rewrite; footprint test passes (AC30); render shows one Application `dev-games` | 8 (first image published), 9, gitops#245, gitops#246 |
-| 11 | docs | Document the games area in the architecture overview | `architecture/overview.md`, `architecture/designs/ingress.md` (cross-reference for the route exception), `architecture/designs/domain-boundaries.md` (games domain), README repository map | docs CI passes; overview links to this design and describes the `games` domain | 10 |
+| 10a | gitops | Games domain projects and admission checks | New `clusters/aks-eastus2-01/platform/projects/games.yaml`; `DOMAIN_CLUSTER_RESOURCES` in `scripts/validate-applications.py`; destination in `domain-namespaces.yaml`; `https` selector in `apps/gateway/overlays/aks-eastus2-01/gateway.yaml`; no-rewrite exception in `scripts/check-gator.py`; `scripts/test_gateway.py`, `scripts/test_check_gator.py`, `scripts/test_projects.py`, `scripts/test_validate_applications.py` (expect the new domain project); new `scripts/test_games_footprint.py` | Validator, check-gator and gator pass with no `games-dev` namespace or workload; fixture tests accept the games route without rewrite and reject a games rewrite and another app without rewrite; games project permissions are tested; footprint test and all script unit tests pass (AC30). Post-merge: `projects` and `gateway` Applications are Synced | gitops#245 |
+| 10b | gitops | Games namespace and private workload | New `clusters/aks-eastus2-01/dev/namespaces/games-dev.yaml` and its one line in that directory's `kustomization.yaml`; new `clusters/aks-eastus2-01/dev/apps/games.yaml`; new `workloads/games/` without the HTTPRoute; one gateway egress peer in `apps/gateway/base/networkpolicy.yaml`; `scripts/test_validate_applications.py` (include both domains and ApplicationSets, and update namespace counts) | Validator, all script unit tests, check-gator and gator pass (AC27); render shows one Application `dev-games`, the namespace with quota and LimitRange, and no HTTPRoute. Post-merge: `dev-games` is Synced/Healthy | 10a, 8 (first image published) |
+| 10c | gitops | Expose games HTTPRoute | New `workloads/games/overlays/aks-eastus2-01/dev/httproute.yaml` and its kustomization entry | Validator, script unit tests, check-gator and gator pass; rendered route is `PathPrefix /games/` with `spudossity.io/expose: "true"`, the three response headers and no URL rewrite. Post-merge: `/games/` responds over trusted HTTPS | 10b, 9, gitops#246 |
+| 11 | docs | Document the games area in the architecture overview | `architecture/overview.md`, `architecture/designs/ingress.md` (cross-reference for the route exception), `architecture/designs/domain-boundaries.md` (games domain), README repository map | docs CI passes; overview links to this design and describes the `games` domain | 10c |
 
 Notes on sizing and ordering:
 
-- Row 10 merges the domain registration and the workload into one PR, as DevOps asked, so one revert removes everything. The validator also requires a namespace, its workload's `domain.json` and its ApplicationSet to exist together. This PR is a little larger than 15 minutes, about 20–25 minutes (guess), but most files are copies of existing manifests. Keep it as one PR.
+- Rows 10a–10c split the gitops work into three PRs, each estimated under 15 minutes (guess). Wait for each PR's Argo CD sync before merging the next. A namespace requires its workload's `domain.json` (`scripts/validate-applications.py:400-403`), and every `domain.json` requires its namespace (`:422-426`) and exactly one ApplicationSet (`:586-591`). So the namespace and workload must land together in 10b. 10a creates only the domain projects and checks, which the validator allows without a namespace: `check_domain_projects()` iterates only over domains declared by workloads (`:506-508`). The ApplicationSet could also land in 10a if it already lists the final `workloads/games/overlays/aks-eastus2-01/dev` path, because the validator skips a listed app whose domain does not exist yet (`:558-560`). It stays in 10b to keep 10a smaller. An ApplicationSet that scans workloads must include at least one directory (`:575-578`). 10c adds public exposure after production TLS. Creating the projects first also avoids the sync race in gitops#258 (inferred). The namespace, boundary and ApplicationSet checks were run against gitops `b016313` with simulated files for each stage and reported no errors (measured locally; namespace rendering was not run).
 - If row 6 proves too large, split storage and the game reducer from the DOM UI into two games PRs.
 - The generator in row 5 runs once locally and commits its output. CI verifies the committed bank and does not regenerate it.
 - The hub PR (row 1) and the Sudoku PRs are separate. Sudoku adds itself to the catalog in row 6.
@@ -656,11 +687,15 @@ CI, in addition to the sub-issue checks:
 - Bank test: AC4–AC8. A negative unit test proves the duplicate and uniqueness checks fail on a duplicate entry and on an empty grid.
 - Offline Playwright test, in Chromium and WebKit: load `/games/`, wait until the service worker is active, and set the context offline. Confirm the cache contains every file in `dist/`. For every level, iterate through every page of the puzzle picker and confirm all 1,000 puzzle entries are present, then start the first, middle and last puzzle from the UI. Add a Vitest test that opens every puzzle in the bank through the same game-start function the UI uses, with network access disabled. The E2E test fails if any request during offline play goes to the network.
 - Layout Playwright tests at 375×667 (WebKit), 390×844 (WebKit), 667×375 landscape and 1280×800 desktop (Chromium): assert no horizontal scroll, the whole board inside the viewport without scrolling, and tap-target sizes: controls, including hub tiles, are ≥44pt, and board cells are ≥ `floor(viewportWidth/9)` minus padding. Check `touch-action` and the viewport meta tag.
+- Container header test: run the built image and request `/games/`, `/games/sudoku/`, `/games/sw.js`, `/games/manifest.webmanifest`, a hashed asset, the redirects from `/games` and `/games/sudoku`, and an unknown path. Every response has exactly one `Content-Security-Policy` header equal to AC33, and the cache headers listed under Updates. The response for `/games/sw.js` has no `Service-Worker-Allowed` header.
+- Navigation without trailing slash: the container test checks nginx returns 301 online for `/games` and `/games/sudoku`. Offline Playwright navigates to `/games/sudoku` and confirms the cached Sudoku shell loads with its assets, and confirms that no app link points to `/games` without the trailing slash.
+- CSP: Playwright serves the built site through the nginx container, or adds the same CSP header to responses, and listens for `securitypolicyviolation` events while loading the hub and Sudoku, registering the worker and playing offline. The test fails on any violation.
+- Solve time (AC35): in Playwright WebKit at 375×667, run the production solver bundle in a test page in an offline context, with the same CSP, and time the client solve for at least 100 puzzles from each level. Record median, p95 and maximum; fail if p95 is 50 ms or more. Do not add a public debug API to the app for this test.
 - Update E2E: serve build v1, install, save progress, serve v2 with an added fixture game, and check the prompt and footer version. Repeat with a v3 that removes the fixture game. Repeat with precache requests failing.
 
-Live checks, on a weekday after row 10 syncs:
+Live checks, on a weekday after row 10c syncs:
 
-1. `curl -I https://<hostname>/games` returns 301 to `/games/`; `curl -I https://<hostname>/games/` returns 200 with a trusted certificate and the three response headers; `curl -I https://<hostname>/` returns 404.
+1. `curl -I https://<hostname>/games` returns 301 to `/games/`; `curl -I https://<hostname>/games/` returns 200 with a trusted certificate, the three response headers and the `Content-Security-Policy` from AC33; `curl -I https://<hostname>/` returns 404.
 2. `kubectl -n games-dev get deploy,svc,networkpolicy,httproute` shows the expected objects, and the HTTPRoute is Accepted.
 3. **iPhone:** open `/games/` in Safari, wait for ready-for-offline, and use Share → Add to Home Screen. Open the installed app online and wait until it reports ready. Turn on airplane mode. From the hub, open Sudoku, check that every level lists its puzzles, and play one random puzzle from each of the five levels to completion. Return to the hub without leaving the app. Close and reopen the app in airplane mode and confirm progress remains. Check safe areas in the installed app.
 4. **Mac:** open `/games/` in Chrome and install it from the install icon in the address bar; check that Lighthouse reports the app installable. Launch the installed app, turn off Wi-Fi, and repeat the offline play: one random puzzle from each level to completion.
@@ -683,7 +718,7 @@ Live checks, on a weekday after row 10 syncs:
 
 - The app is public and unauthenticated, like any exposed static site. It collects no user data and makes no third-party requests.
 - The pod has no Kubernetes API token, no secrets and no egress.
-- Only the new repo's `dev` environment can assume `id-games-dev`, which can push to ACR.
+- Only the `dev` environment of `spudossity/games`, identified by the immutable owner and repository IDs, can assume `id-games-dev`. Its `AcrPush` role is scoped to the registry, as for agent-framework, so it can push to any repository in `crspudossity`.
 - All games share one origin and one service worker. This is acceptable because all games ship from the same repository and release.
 - AppProject `games` can deploy only into `games-dev` and cannot edit its own quota or request certificates.
 
@@ -721,7 +756,7 @@ Do not roll back the Let's Encrypt production issuer as part of a games rollback
 | gitops, shared line | `clusters/aks-eastus2-01/dev/namespaces/kustomization.yaml`: `- games-dev.yaml` |
 | gitops, shared line | `scripts/validate-applications.py`: `"games": []` in `DOMAIN_CLUSTER_RESOURCES` |
 | gitops, shared edit | `scripts/check-gator.py`: the no-rewrite exception for the `games` route |
-| gitops, shared edit | `scripts/test_gateway.py` and `scripts/test_check_gator.py`: games admission and route-exception assertions; `scripts/test_projects.py`: games project assertions |
+| gitops, shared edit | `scripts/test_gateway.py` and `scripts/test_check_gator.py`: games admission and route-exception assertions; `scripts/test_projects.py`: games project assertions; `scripts/test_validate_applications.py`: multi-domain and namespace test changes |
 | docs | `architecture/designs/games.md` and the overview, README, ingress and domain-boundaries updates from row 11 |
 | Shared, retained | Let's Encrypt production ClusterIssuer `letsencrypt` and the `public-tls` switch. This belongs to ingress and **stays** when games is removed |
 | Devices | Installed app, Cache Storage and localStorage on each iPhone and Mac |
@@ -740,7 +775,7 @@ No gitops file, shared gateway line, namespace or ACR repository changes, becaus
 
 This removes the hub and every game.
 
-1. **gitops, one PR:** revert the row 10 PR. If later image bumps make a clean revert conflict, open one removal PR that deletes every owned gitops file above and restores every shared line. Delete the ApplicationSet together with the workload directory.
+1. **gitops, one PR:** open one removal PR that deletes every owned gitops file above and restores every shared line. Delete the ApplicationSet together with the workload directory. To remove in stages instead, revert 10c first, then 10b, then 10a; wait for Argo CD to sync between stages.
 2. Wait for Argo CD to prune Application `dev-games` and its workload. The ApplicationSet and generated Application use the Argo CD resources finalizer so deletion cascades.
 3. **Retained namespace and project:** `dev-namespaces` disables pruning, and the existing namespace and AppProject convention uses `Prune=false` (`clusters/aks-eastus2-01/dev/apps/namespaces.yaml`, measured). Therefore the revert alone leaves `Namespace/games-dev` and `AppProject/games` in the cluster. With Justin's explicit yes, an operator runs `kubectl delete namespace games-dev` and `kubectl -n argocd delete appproject games`, in that order. Accepted: full removal needs a manual delete of the `games-dev` namespace and the `games` AppProject, with Justin's yes at removal time.
 4. **infra, one PR:** destroy and remove the `games-identity` unit, with Justin's explicit yes.
@@ -749,8 +784,6 @@ This removes the hub and every game.
 7. **docs, one PR:** mark `architecture/designs/games.md` Superseded, or delete it, and remove the games sections from the overview and related docs.
 8. **Devices:** on iPhone, touch and hold the Games icon and remove it from the Home Screen, deleting the app. On the Mac, open the Games app in Chrome and choose Uninstall Games from the app menu.
 9. **QA:** run `argocd app list` and confirm no games Application or generated app remains; confirm `kubectl get namespace games-dev` returns NotFound; confirm `git grep -i games` in gitops returns nothing.
-
-If the implementation ends up split across more than one gitops PR, revert the workload and its exposure first, then the domain registration.
 
 ## Justin's steps
 
