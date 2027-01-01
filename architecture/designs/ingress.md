@@ -330,7 +330,7 @@ The default issuer is Let's Encrypt staging. Production is an explicit switch: a
 
 ### check-gator delta
 
-`scripts/check-gator.py` gains three checks. The NetworkPolicy peer check extends the allowlist guard from domain-boundaries (gitops#233).
+`scripts/check-gator.py` gains three checks. The NetworkPolicy peer check extends the allowlist guard from domain-boundaries (gitops#233). These exceptions are plain NetworkPolicy only; CiliumNetworkPolicy and CiliumClusterwideNetworkPolicy fall under the same CNP/CCNP rules.
 
 ```
 # A. HTTPRoute opt-in. Render apps/gateway overlays, platform overlays and workloads/*/overlays/<cluster>/<env>.
