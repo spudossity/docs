@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2027-01-01
-- **Parent Feature issue:** none open yet. See [ingress design](../designs/ingress.md).
+- **Parent Feature issue:** [spudossity/.github#65](https://github.com/spudossity/.github/issues/65)
 
 ## Context
 

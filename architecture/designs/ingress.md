@@ -1,7 +1,7 @@
 # Design: Ingress with an in-cluster Gateway API controller
 
 - **Status:** Draft
-- **Parent Feature issue:** none open. No ingress issue exists in spudossity/.github, docs, gitops or infra (measured, 2027-01-01). Lead Engineer opens the parent before sub-issues.
+- **Parent Feature issue:** [spudossity/.github#65](https://github.com/spudossity/.github/issues/65)
 - **Conformance sign-off:** pending
 - **ADR:** [ADR 0004: In-cluster Gateway API ingress on a static public IP](../decisions/0004-ingress-in-cluster-gateway.md)
 
