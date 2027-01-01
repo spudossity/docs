@@ -142,10 +142,11 @@ spec:
 
 Set `EnvoyGateway` `provider.kubernetes.deploy.type: GatewayNamespace` in the add-on's `envoy-gateway-config` ConfigMap (`apps/gateway/base/patches/config-images.yaml`). Envoy Gateway v1.10.1 supports it ([`envoygateway_types.go` L525-L528, L608-L629](https://github.com/envoyproxy/gateway/blob/v1.10.1/api/v1alpha1/envoygateway_types.go#L608-L629), [Gateway Namespace Mode, v1.10](https://gateway.envoyproxy.io/v1.10/tasks/operations/gateway-namespace-mode/), measured). Without it, the default `ControllerNamespace` creates the proxy Deployment and Service in `envoy-gateway-system`, and the LoadBalancer pin to `gateway/public-gateway` would miss. In `GatewayNamespace` mode the internet-exposed proxy pods stay in `gateway`, isolated from the controller's xDS server and the certgen secrets.
 
-The vendored chart does not include the additional permissions this mode needs. Add them in the gateway overlay ([`namespaced-infra-manager-rbac.yaml`](https://github.com/envoyproxy/gateway/blob/v1.10.1/charts/gateway-helm/templates/namespaced-infra-manager-rbac.yaml), measured):
+The vendored chart does not include the additional permissions this mode needs. Add them in `apps/gateway/base/gateway-namespace-rbac.yaml`, which the base kustomization includes ([`namespaced-infra-manager-rbac.yaml`](https://github.com/envoyproxy/gateway/blob/v1.10.1/charts/gateway-helm/templates/namespaced-infra-manager-rbac.yaml), measured):
 
 - a Role and RoleBinding in namespace `gateway` for ServiceAccount `envoy-gateway-system/envoy-gateway`, with the same rules as the existing `envoy-gateway-gateway-helm-infra-manager` Role;
-- a ClusterRole and ClusterRoleBinding for that ServiceAccount allowing only `create` on `tokenreviews` in `authentication.k8s.io`.
+- a ClusterRole and ClusterRoleBinding for that ServiceAccount allowing only `create` on `tokenreviews` in `authentication.k8s.io`;
+- a read-only ClusterRole and ClusterRoleBinding, `envoy-gateway-gateway-namespace-infra-reader`, for that ServiceAccount, allowing only `get`, `list` and `watch` on `serviceaccounts`, `horizontalpodautoscalers` and `poddisruptionbudgets`. In GatewayNamespace mode the controller watches those resources across all namespaces, and it does not become Ready without these reads. Writes stay in the namespaced Role in `gateway`.
 
 ## Hostname: one parameter
 
@@ -165,7 +166,7 @@ data:
 
 Both the gateway overlay (`apps/gateway/overlays/aks-eastus2-01/`) and the cert-manager overlay (`apps/cert-manager/overlays/aks-eastus2-01/`) include `apps/gateway/hostname`. With `config.kubernetes.io/local-config: "true"`, the ConfigMap is only a replacements source: kustomize leaves it out of the rendered output, so neither overlay applies or owns a copy. Kustomize `replacements` copy `data.hostname` into:
 
-- `Gateway/public` listener `hostname` on both listeners, in the gateway overlay,
+- `Gateway/public` listener `hostname`. Before exposure the Gateway has only the `http` listener, so the hostname is copied there. After exposure it is copied into both the `http` and `https` listeners. This replacement is in the gateway overlay.
 - `Certificate/public-tls` `spec.dnsNames[0]`, in the cert-manager overlay.
 
 **Certificate placement.** `Certificate/public-tls` (`apps/cert-manager/overlays/aks-eastus2-01/certificate-public-tls.yaml`) lives in the cert-manager overlay, in namespace `gateway`, with `argocd.argoproj.io/sync-wave: "2"`, after the `letsencrypt-staging` ClusterIssuer at wave `1`. It sets `issuerRef: {kind: ClusterIssuer, name: letsencrypt-staging}` explicitly ([#256 review](https://github.com/spudossity/gitops/pull/256#pullrequestreview-6584412012), [gitops#244 ruling](https://github.com/spudossity/gitops/issues/244#issuecomment-8284893460)).
@@ -197,6 +198,13 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
+```
+
+This is the pre-exposure Gateway, as shipped by gitops#259 and corrected by gitops#263: only the `http` listener, with `allowedRoutes.namespaces.from: Same`. The `https` listener is not present while the Envoy Service is `ClusterIP`, because it would reference `Secret gateway/public-tls`, and HTTP-01 cannot issue that Secret until the Service is public.
+
+The exposure step (row 6, gitops#246) adds this listener:
+
+```yaml
     - name: https
       port: 443
       protocol: HTTPS
@@ -215,7 +223,7 @@ spec:
                 values: [agents]
 ```
 
-Only the platform redirect HTTPRoute and the cert-manager HTTP-01 solver HTTPRoute attach to the `http` listener. The `https` listener's selector is on the domain label, as the brief asks. `agents` is the only domain today. A new domain adds its value to `values`. gitops#231 (PR #239) has merged, and the six `*-dev` namespaces are labeled `spudossity.io/domain: agents` (measured, gitops `7098810`), so the selector matches them. gitops#231 is therefore not an open blocker.
+Only the platform redirect HTTPRoute and the cert-manager HTTP-01 solver HTTPRoute attach to the `http` listener. After exposure, the `https` listener's selector is on the domain label, as the brief asks. `agents` is the only domain today. A new domain adds its value to `values`. gitops#231 (PR #239) has merged, and the six `*-dev` namespaces are labeled `spudossity.io/domain: agents` (measured, gitops `7098810`), so the selector matches them. gitops#231 is therefore not an open blocker.
 
 **cert-manager and the selector.** Gateway API v1.6.1 `from: Selector` admits only Routes in namespaces matching the selector ([`gateway_types.go` L891-L893](https://github.com/kubernetes-sigs/gateway-api/blob/v1.6.1/apis/v1/gateway_types.go#L891-L893), measured). The `gateway` namespace is **not** labeled with a domain, so a selector on the domain label does not admit routes from `gateway`. cert-manager v1.22.0 creates the HTTP-01 solver's temporary HTTPRoute in the Challenge's namespace, which is the Certificate's namespace, and copies the issuer's `parentRefs` ([`httproute.go` L98, L152](https://github.com/cert-manager/cert-manager/blob/v1.22.0/pkg/issuer/acme/http/httproute.go#L92-L152), measured). The `Certificate` lives in namespace `gateway`, and the issuer points to `Gateway/public` listener `http`, so the solver route and the platform redirect HTTPRoute, both in `gateway`, are admitted by `http` with `from: Same`. App routes attach only to `https`, which keeps the domain selector.
 
@@ -336,7 +344,7 @@ The default issuer is Let's Encrypt staging. Production is an explicit switch: a
 10. **xDS connection.** In `GatewayNamespace` mode the proxy in `gateway` connects to the controller Service `envoy-gateway` in `envoy-gateway-system` on TCP `18000` ([`bootstrap.go` L46-L47](https://github.com/envoyproxy/gateway/blob/v1.10.1/internal/xds/bootstrap/bootstrap.go#L46-L47), measured). Allow this egress from `gateway` as peer form (a): `namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: envoy-gateway-system}}` and `podSelector: {matchLabels: {control-plane: envoy-gateway}}`, TCP `18000` only. Add a NetworkPolicy in `envoy-gateway-system` selecting those controller pods, allowing ingress on TCP `18000` from form (a) peer `namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gateway}}` with a `podSelector` for the Envoy proxy pods.
 
     The proxy sends its projected service account JWT over the same xDS connection, and the controller validates it by creating a TokenReview through the Kubernetes API ([`tokenreview.go` L40-L47](https://github.com/envoyproxy/gateway/blob/v1.10.1/internal/xds/server/kubejwt/tokenreview.go#L40-L47), measured). JWT validation needs no other proxy port. Do not open the controller's other ports (`18001` rate limit, `18002` WASM, `19001` metrics, `9443` webhook) to the proxy.
-11. **Security headers.** HSTS is set once at the Gateway, so it is present on the default 404 as well as on routed responses. Envoy Gateway v1.10 `ClientTrafficPolicy` has `spec.headers.lateResponseHeaders`, "settings for global response header modification" ([Envoy Gateway v1.10 API](https://gateway.envoyproxy.io/docs/api/extension_types/), measured). Attach `ClientTrafficPolicy/public-headers` in namespace `gateway` to `Gateway/public` and set `Strict-Transport-Security: max-age=31536000; includeSubDomains` there. Each exposed HTTPRoute still sets the other response headers with the standard `ResponseHeaderModifier` filter: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. check-gator requires those three on each exposed route, and requires the Gateway policy to set HSTS.
+11. **Security headers.** HSTS is set once at the Gateway, so it is present on the default 404 as well as on routed responses. Envoy Gateway v1.10 `ClientTrafficPolicy` has `spec.headers.lateResponseHeaders`, "settings for global response header modification" ([Envoy Gateway v1.10 API](https://gateway.envoyproxy.io/docs/api/extension_types/), measured). Attach `ClientTrafficPolicy/public-headers` in namespace `gateway` to `Gateway/public` and set `Strict-Transport-Security: max-age=31536000; includeSubDomains` there. Each exposed HTTPRoute still sets the other response headers with the standard `ResponseHeaderModifier` filter: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`. check-gator requires those three on each exposed route. HSTS, and the check that the Gateway policy sets it, apply only after exposure, when `ClientTrafficPolicy/public-headers` exists.
 12. **Default 404.** No catch-all route to any app. Only the platform redirect route exists on port 80.
 
 ### check-gator delta
@@ -358,7 +366,7 @@ for route in rendered objects of kind HTTPRoute:
     FAIL if the app namespace has no ingress NetworkPolicy peer
          namespaceSelector kubernetes.io/metadata.name == gateway on the app port
 # after all routes: FAIL if two app routes have PathPrefix values where one is a prefix of the other
-# ClientTrafficPolicy/public-headers must set Strict-Transport-Security
+# After exposure, ClientTrafficPolicy/public-headers must set Strict-Transport-Security. Before exposure that policy is absent.
 
 # B. NetworkPolicy exceptions, scoped.
 internet_ingress_exception = (namespace == "gateway", policy == "gateway-internet-ingress")
@@ -407,9 +415,9 @@ Tests (fixtures under the existing check-gator negative-test step, `gitops/.gith
 | 24 | HTTPRoute whose `PathPrefix` is another app's name | fail |
 | 25 | Two HTTPRoutes with overlapping prefixes, `/orch` and `/orchestrator` | fail |
 | 26 | HTTPRoute missing `URLRewrite ReplacePrefixMatch: /` | fail |
-| 27 | `ClientTrafficPolicy/public-headers` missing HSTS | fail |
-| 28 | Rendered `Gateway/public`: `http` listener `from: Same`, `https` listener `from: Selector` with `spudossity.io/domain` `In` `[agents]` | pass |
-| 29 | Rendered gateway and cert-manager overlays with `GatewayNamespace` and the `gateway` RBAC; no hostname ConfigMap in either | pass |
+| 27 | After exposure (row 6): `ClientTrafficPolicy/public-headers` missing HSTS | fail |
+| 28 | After exposure (row 6): rendered `Gateway/public`: `http` listener `from: Same`, `https` listener `from: Selector` with `spudossity.io/domain` `In` `[agents]`. Before exposure, the rendered Gateway has only the `http` listener, `from: Same` | pass |
+| 29 | Row 6: rendered gateway and cert-manager overlays with `GatewayNamespace` and the `gateway` RBAC, including the read-only cluster reader; no hostname ConfigMap in either | pass |
 
 Gatekeeper admission tests, as gator suites under `tests/gatekeeper/` like `block-persistent-disks-suite.yaml`:
 
@@ -505,10 +513,10 @@ Do not delete the Service by hand; Argo CD self-heal recreates it.
 Before exposure (Service is ClusterIP):
 
 - `kubectl -n gateway get gateway public`: `Accepted=True`, `Programmed=True`.
-- `kubectl -n gateway get deployment,service`: the Envoy proxy Deployment and Service `public-gateway` are in `gateway`, and `envoy-gateway-system` has no Envoy proxy Deployment or Service. The controller creates both at runtime, so kustomize output cannot show them directly.
+- `kubectl -n gateway get deployment,service`: the Envoy proxy Deployment and Service `public-gateway` are in `gateway`, and `envoy-gateway-system` has no Envoy proxy Deployment or Service. The controller creates both at runtime, so kustomize output cannot show them directly. Leftover ControllerNamespace-mode objects in `envoy-gateway-system` are removed by the PostSync hook `Job/prune-stale-controller-ns-proxy`. It deletes only four named objects there: Deployment, ServiceAccount and ConfigMap `envoy-gateway-public-1e7f3513`, and Service `public-gateway`. Its Role in `envoy-gateway-system` grants only `delete`, limited by `resourceNames` to those names.
 - From a pod in the cluster: `curl -H "Host: <hostname>" http://<envoy-clusterip>/.well-known/...` reaches the solver path; other paths on port 80 return 301 to https.
-- `kubectl -n gateway get certificate public-tls`: Ready, issued by staging, then production.
-- CI: check-gator tests 1-29 and the Gatekeeper suite cases above.
+- `kubectl -n gateway get certificate public-tls`: the Certificate exists. It is not Ready before exposure, and that is expected, because HTTP-01 cannot reach the ClusterIP Service from the internet.
+- CI: check-gator tests 1-26 and the Gatekeeper suite cases above. Tests 27-29 apply after exposure.
 
 After exposure:
 
@@ -527,9 +535,9 @@ One repo per sub-issue. Each is sized for a 15-minute Claude session. Lead Engin
 | 1 | infra | Static ingress public IP, DNS label, role assignment | new `live/dev/ingress-ip/terragrunt.hcl`, reuse pattern `modules/aks/main.tf:1-31` | `tofu-verify` passes; plan shows Standard static IP in `rg-infra-dev`, `domain_name_label`, Network Contributor for `id-aks-infra-dev` on that IP | parent |
 | 2 | gitops | Gateway API standard CRDs and Envoy Gateway v1.10.1 add-on, images mirrored; blacklist Gateway API kinds in `agents` | new `apps/gateway/` (controller part), `mirror/images.yaml`, `clusters/aks-eastus2-01/platform/apps/`, `platform/projects/platform.yaml` destinations `envoy-gateway-system`, `gateway`, and `GatewayClass` in the cluster whitelist, `platform/projects/agents.yaml` | kustomize renders; image mirror check passes; gator passes; no Gateway yet; `agents` blacklists Gateway, GRPCRoute, TLSRoute, TCPRoute, UDPRoute, ReferenceGrant, BackendTLSPolicy and `gateway.envoyproxy.io/*`, and still allows HTTPRoute | parent |
 | 3 | gitops | cert-manager Gateway API solver, solver image mirrored and pinned by digest, staging ClusterIssuer by default | `apps/cert-manager/base/patches/`, new config ConfigMap, `mirror/images.yaml`, `platform/projects/platform.yaml` `ClusterIssuer` whitelist | render shows `gatewayAPI.enabled: true`, solver image from the ACR mirror pinned by digest, and default ClusterIssuer `letsencrypt-staging`; CRDs sync before cert-manager (wave) | 2 |
-| 4 | gitops | Gateway, EnvoyProxy (ClusterIP, name `public-gateway`), `GatewayNamespace` deploy mode, hostname parameter, redirect route, HSTS ClientTrafficPolicy, Certificate | `apps/gateway/hostname/hostname.yaml`, `apps/gateway/hostname/kustomization.yaml`, `apps/gateway/overlays/aks-eastus2-01/`, `apps/gateway/base/patches/config-images.yaml`, `apps/cert-manager/overlays/aks-eastus2-01/` | render shows hostname replaced into both listeners and Certificate; no hostname ConfigMap rendered; `EnvoyGateway` `provider.kubernetes.deploy.type: GatewayNamespace` with RBAC to create the proxy Deployment and Service `public-gateway` in `gateway`, verified live there; `http` listener `from: Same` and `https` listener selects `agents`; Certificate in the cert-manager overlay at wave 2, namespace `gateway`, `issuerRef` `letsencrypt-staging`; Service type ClusterIP; EnvoyProxy sets name `public-gateway` and label `spudossity.io/ingress-entrypoint`; ClientTrafficPolicy sets HSTS; replacements fail if hostname file missing | 1, 3 |
-| 5 | gitops | NetworkPolicy for gateway (including xDS TCP 18000 to `envoy-gateway-system`), LoadBalancer pin to `gateway/public-gateway`, NodePort and externalIPs denial, check-gator HTTPRoute, path, exception and Service checks | `apps/gateway/`, `apps/gatekeeper-policies/base/constraints/block-load-balancer.yaml`, the block-load-balancer template, new NodePort/externalIPs constraint and suite, `scripts/check-gator.py` | tests 1-29 and the Gatekeeper suite cases pass; render shows `gateway` egress and `envoy-gateway-system` ingress for xDS TCP 18000 | 4, gitops#233 |
-| 6 | gitops | Expose: Envoy Service `type: LoadBalancer` on the static IP | `apps/gateway/overlays/aks-eastus2-01/` EnvoyProxy | render shows LoadBalancer, `azure-pip-name`, `azure-load-balancer-resource-group`, `externalTrafficPolicy: Local`; check C passes | 5, 1 applied |
+| 4 | gitops | Gateway, EnvoyProxy (ClusterIP, name `public-gateway`), `GatewayNamespace` deploy mode, hostname parameter, redirect route, Certificate. As shipped by gitops#259 and gitops#263, the pre-exposure Gateway is HTTP-only | `apps/gateway/hostname/hostname.yaml`, `apps/gateway/hostname/kustomization.yaml`, `apps/gateway/overlays/aks-eastus2-01/`, `apps/gateway/base/patches/config-images.yaml`, `apps/cert-manager/overlays/aks-eastus2-01/` | render shows hostname replaced into the `http` listener and the Certificate; no hostname ConfigMap rendered; `EnvoyGateway` `provider.kubernetes.deploy.type: GatewayNamespace` with RBAC in `apps/gateway/base/gateway-namespace-rbac.yaml` to create the proxy Deployment and Service `public-gateway` in `gateway`, plus the read-only cluster reader, verified live there; the Gateway has only the `http` listener, `from: Same`; Certificate in the cert-manager overlay at wave 2, namespace `gateway`, `issuerRef` `letsencrypt-staging`, and not Ready before exposure; Service type ClusterIP; EnvoyProxy sets name `public-gateway` and label `spudossity.io/ingress-entrypoint`; no HSTS ClientTrafficPolicy; replacements fail if hostname file missing. Sync waves: CRDs and `Namespace/gateway` at wave 0, controller `Deployment/envoy-gateway` at wave 1, and `GatewayClass/eg`, `EnvoyProxy/gateway`, `Gateway/public` and `HTTPRoute/https-redirect` at wave 2 | 1, 3 |
+| 5 | gitops | NetworkPolicy for gateway (including xDS TCP 18000 to `envoy-gateway-system`), LoadBalancer pin to `gateway/public-gateway`, NodePort and externalIPs denial, check-gator HTTPRoute, path, exception and Service checks | `apps/gateway/`, `apps/gatekeeper-policies/base/constraints/block-load-balancer.yaml`, the block-load-balancer template, new NodePort/externalIPs constraint and suite, `scripts/check-gator.py` | tests 1-26 and the Gatekeeper suite cases pass; tests 27-29 move to row 6; render shows `gateway` egress and `envoy-gateway-system` ingress for xDS TCP 18000 | 4, gitops#233 |
+| 6 | gitops | Expose: Envoy Service `type: LoadBalancer` on the static IP, and add the `https` listener, `public-tls`, the `agents` selector, and HSTS | `apps/gateway/overlays/aks-eastus2-01/` | render shows LoadBalancer, `azure-pip-name`, `azure-load-balancer-resource-group`, `externalTrafficPolicy: Local`; check C passes; the `https` listener references `public-tls` and selects `agents`; `ClientTrafficPolicy/public-headers` sets HSTS; tests 27, 28 and 29 pass | 5, 1 applied |
 | 7 | docs | Document ingress in the architecture overview | `architecture/overview.md` | docs CI passes | 6 |
 
 `AppProject/agents` keeps HTTPRoute allowed and blacklists the other Gateway API kinds and `gateway.envoyproxy.io/*`, in sub-issue 2. No app opt-in is part of this feature. gitops#231 is merged, so it is not a blocker.
@@ -555,3 +563,13 @@ One repo per sub-issue. Each is sized for a 15-minute Claude session. Lead Engin
 1. **Listener routes.** The `http` listener now uses `from: Same`; `https` keeps the `agents` selector. The previous example applied the selector to both, which blocked the redirect and the ACME solver in `gateway` ([gitops#259 finding](https://github.com/spudossity/gitops/pull/259#issuecomment-8285679276)).
 2. **Hostname and Certificate.** The hostname file is `apps/gateway/hostname/hostname.yaml`, a local-config ConfigMap shared by both overlays, and the Certificate is in the cert-manager overlay at wave 2 ([gitops#259 review](https://github.com/spudossity/gitops/pull/259#pullrequestreview-6584648341), [gitops#244 ruling](https://github.com/spudossity/gitops/issues/244#issuecomment-8284893460)).
 3. **Proxy deployment mode.** Envoy Gateway uses `GatewayNamespace`, so the proxy Deployment and Service are created in `gateway`, with the RBAC and xDS network rules that mode needs ([Envoy Gateway v1.10 docs](https://gateway.envoyproxy.io/v1.10/tasks/operations/gateway-namespace-mode/)).
+
+## Addendum (2027-01-01): pre-exposure sync deadlock
+
+gitops#259 merged as `b016313`. The `gateway` Application then stayed OutOfSync (gitops#260). gitops#263, merged as `cefa48f`, fixed the deadlock. Three causes combined:
+
+1. **Sync-wave inversion.** `Gateway/public`, `GatewayClass/eg`, `EnvoyProxy/gateway` and `HTTPRoute/https-redirect` were at wave 0, while `Deployment/envoy-gateway` was at wave 1. Argo CD waits for a wave to become Healthy before starting the next wave, so the Gateway blocked the controller rollout it needed.
+2. **Missing cluster read RBAC.** In GatewayNamespace mode the controller watches ServiceAccounts, HorizontalPodAutoscalers and PodDisruptionBudgets across all namespaces. The vendored ClusterRole did not grant those reads, so the controller could not become Ready. The fix adds the read-only ClusterRole in `apps/gateway/base/gateway-namespace-rbac.yaml`.
+3. **HTTPS listener referencing a certificate that cannot be issued while the Service is ClusterIP.** The `https` listener referenced `Secret gateway/public-tls`. HTTP-01 cannot issue that Secret before exposure. Argo CD marks a Gateway listener with `ResolvedRefs=False` as Degraded.
+
+gitops#263 makes the pre-exposure Gateway HTTP-only, moves the Gateway resources to wave 2, adds the read-only cluster RBAC, and adds the PostSync cleanup hook for the leftover controller-namespace proxy objects. The `https` listener, `public-tls` reference, `agents` selector and HSTS move to the exposure step, gitops#246.
