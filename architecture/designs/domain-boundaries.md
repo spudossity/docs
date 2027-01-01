@@ -91,7 +91,7 @@ A2A and MCP calls cross namespaces: each agent has its own namespace. They are a
 
 ### Template policy
 
-Add `workloads/_template/base/networkpolicy.yaml`: a policy named `default-deny` with `podSelector: {}`, `policyTypes: [Ingress, Egress]`, and only two egress allows, both with non-empty namespace selectors: DNS on 53 to `namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}`, and the cluster collector on 4317 to `namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}` combined in the same peer with `podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector-cluster-collector}}`. No ingress. Everything else is added by the workload in its own policy, as the 6 agents already do. Temporal, MCP, A2A and internet egress are opt-in, matching the template's existing commented `TEMPORAL_ADDRESS`.
+Add `workloads/_template/base/networkpolicy.yaml`: a policy named `default-deny` with `podSelector: {}`, `policyTypes: [Ingress, Egress]`, and only two egress allows, both of allowed peer form (a): DNS on 53 to `namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}`, and the cluster collector on 4317 to `namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}` combined in the same peer with `podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector-cluster-collector}}`. No ingress. Everything else is added by the workload in its own policy, as the 6 agents already do. Temporal, MCP, A2A and internet egress are opt-in, matching the template's existing commented `TEMPORAL_ADDRESS`.
 
 Do not put a domain-wide allow (`namespaceSelector: spudossity.io/domain: agents`) in the template. NetworkPolicies are additive, so it would widen the per-peer rules the agents have today.
 
@@ -106,14 +106,24 @@ Azure endpoints and private endpoints: no workload pod egress to Azure is declar
 | Option | Assessment |
 | --- | --- |
 | (a) Referential Gatekeeper constraint with sync | Needs a `Config` sync of NetworkPolicy, and a namespace is created before its workload syncs (namespaces are wave 0, workloads wave 5), so admission races. Also checks the cluster, not the PR. |
-| (b) CI check on rendered overlays | `scripts/check-gator.py:113-125` already renders every `workloads/*/overlays/<cluster>/<env>` and expands every pod controller (`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`, `Job`, `CronJob`) into a synthesized `Pod`. Extend it with the exact pod-coverage and no-allow-all check below. Checks the PR before merge with no workflow file change. |
+| (b) CI check on rendered overlays | `scripts/check-gator.py:113-125` already renders every `workloads/*/overlays/<cluster>/<env>` and expands every pod controller (`Deployment`, `StatefulSet`, `DaemonSet`, `ReplicaSet`, `ReplicationController`, `Job`, `CronJob`) into a synthesized `Pod`. Extend it with the exact pod-coverage and peer-allowlist check below. Checks the PR before merge with no workflow file change. |
 | (c) Audit only | Reports, does not prevent. |
 
-Decision: **(b)**. It is the smallest option that blocks an uncovered pod or allow-all policy before merge.
+Decision: **(b)**. It is the smallest option that blocks an uncovered pod or a disallowed peer before merge.
 
 ### Specification for `scripts/check-gator.py`
 
-Run `check_network_policies(rel, docs)` on each overlay's expanded `docs` (all resources in `docs` have `metadata.namespace` set by `expand()`). Fail the overlay if any check fails:
+Run `check_network_policies(rel, docs)` on each overlay's expanded `docs` (all resources in `docs` have `metadata.namespace` set by `expand()`). Fail the overlay if any check fails.
+
+**Allowed peers (allowlist).** Every ingress and egress rule must have at least one peer, and every peer must be exactly one of:
+
+- **(a) One named namespace:** `namespaceSelector` containing only `matchLabels`, with exactly one key `kubernetes.io/metadata.name` and a non-empty value. `matchExpressions` is not allowed. The same peer may also have a `podSelector`, either empty or with `matchLabels` only.
+- **(b) Same namespace:** a `podSelector` alone, with no `namespaceSelector`. `{podSelector: {}}` selects all pods in the policy's own namespace.
+- **(c) `ipBlock`:** one of two forms:
+  - Any IPv4 CIDR other than `0.0.0.0/0`, with a prefix length of **`/8` or longer**. The minimum of `/8` is Architect's addition to the peer allowlist specified by Lead Engineer; it prevents combining `0.0.0.0/1` and `128.0.0.0/1` to cover every address (test 9).
+  - `0.0.0.0/0`, only on egress, only when `except` is exactly `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `169.254.0.0/16`, and only when the rule's `ports` is exactly `[{protocol: TCP, port: 443}]`. `orchestrator`, `specialist` and `mcp-gateway` use this form.
+
+Everything else fails in both directions, including a rule with no peers, an empty rule `{}`, unknown fields, and every IPv6 CIDR (including `::/0`); IPv6 is not supported by the guard in v1. A default-deny policy with no rules has no peers to check and passes this part. The template's DNS and OTel egress peers are form (a).
 
 ```text
 pods = [d for d in docs if d.kind == "Pod"]
@@ -122,35 +132,65 @@ nps  = [d for d in docs if d.kind == "NetworkPolicy"]
 # Effective policyTypes per Kubernetes spec:
 # if spec.policyTypes is present, use it; else ["Ingress"] + (["Egress"] if spec.egress is not None else []).
 
-# 1. Reject allow-all rules on every NetworkPolicy in the overlay:
+# 1. Every rule of every NetworkPolicy uses only allowed peers (allowlist):
+PRIVATE = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"}
+
+def is_map(x): return isinstance(x, dict)
+
+def valid_labels(x):
+  return is_map(x) and all(isinstance(k, str) and k and isinstance(v, str) for k, v in x.items())
+
+def ipv4_cidr(x):
+  # returns an IPv4Network, or None for IPv6, missing prefix, or malformed CIDRs
+  if not isinstance(x, str) or "/" not in x: return None
+  try: return ipaddress.IPv4Network(x, strict=True)
+  except ValueError: return None
+
+def allowed_peer(peer, direction, rule):
+  if not is_map(peer): return False
+  keys = set(peer)
+  # (a) one named namespace, optional podSelector
+  if keys in ({"namespaceSelector"}, {"namespaceSelector", "podSelector"}):
+    ns = peer["namespaceSelector"]
+    if not (is_map(ns) and set(ns) == {"matchLabels"}): return False
+    ml = ns["matchLabels"]
+    if not (valid_labels(ml) and set(ml) == {"kubernetes.io/metadata.name"}): return False
+    if not ml["kubernetes.io/metadata.name"]: return False
+    if "podSelector" in peer:
+      ps = peer["podSelector"]
+      if not (is_map(ps) and (ps == {} or (set(ps) == {"matchLabels"} and valid_labels(ps["matchLabels"])))): return False
+    return True
+  # (b) same namespace
+  if keys == {"podSelector"}:
+    return is_map(peer["podSelector"]) and set(peer["podSelector"]) <= {"matchLabels", "matchExpressions"}
+  # (c) ipBlock
+  if keys == {"ipBlock"}:
+    ib = peer["ipBlock"]
+    if not (is_map(ib) and "cidr" in ib and set(ib) <= {"cidr", "except"}): return False
+    net = ipv4_cidr(ib["cidr"])
+    if net is None: return False
+    if "except" in ib:
+      if not isinstance(ib["except"], list) or any(ipv4_cidr(x) is None for x in ib["except"]): return False
+    if ib["cidr"] == "0.0.0.0/0":
+      return (direction == "egress"
+              and len(ib.get("except", [])) == 4 and set(ib.get("except", [])) == PRIVATE
+              and rule.get("ports") == [{"protocol": "TCP", "port": 443}])
+    return net.prefixlen >= 8
+  return False
+
 for np in nps:
-  for rule in (np.spec.ingress or []):
-    if not rule.get("from") and not rule.get("ports"):
-      FAIL("allow-all ingress rule {}")
-    if any(peer == {} for peer in (rule.get("from") or [])) and not rule.get("ports"):
-      FAIL("allow-all ingress peer {} without ports")
-    for peer in (rule.get("from") or []):
-      if "namespaceSelector" in peer:
-        nsel = peer["namespaceSelector"] or {}
-        if not nsel.get("matchLabels") and not nsel.get("matchExpressions"):
-          FAIL("empty namespaceSelector selects every namespace")
-  for rule in (np.spec.egress or []):
-    if not rule.get("to") and not rule.get("ports"):
-      FAIL("allow-all egress rule {}")
-    if any(peer == {} for peer in (rule.get("to") or [])) and not rule.get("ports"):
-      FAIL("allow-all egress peer {} without ports")
-    for peer in (rule.get("to") or []):
-      if "namespaceSelector" in peer:
-        nsel = peer["namespaceSelector"] or {}
-        if not nsel.get("matchLabels") and not nsel.get("matchExpressions"):
-          FAIL("empty namespaceSelector selects every namespace")
-      ib = peer.get("ipBlock")
-      if ib and ib.get("cidr") == "0.0.0.0/0":
-        if not rule.get("ports"):
-          FAIL("0.0.0.0/0 egress without explicit ports")
-        required_except = {"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16"}
-        if not required_except.issubset(set(ib.get("except") or [])):
-          FAIL("0.0.0.0/0 egress must exclude private and link-local CIDRs")
+  for direction, key in (("ingress", "from"), ("egress", "to")):
+    for rule in (np.spec.get(direction) or []):
+      if not is_map(rule) or not set(rule) <= {key, "ports"}:
+        FAIL(f"{np.metadata.name}: invalid {direction} rule or unknown field")
+        continue
+      peers = rule.get(key)
+      if not isinstance(peers, list) or not peers:
+        FAIL(f"{np.metadata.name}: {direction} rule has no peers")
+        continue
+      for peer in peers:
+        if not allowed_peer(peer, direction, rule):
+          FAIL(f"{np.metadata.name}: {direction} peer is not in the allowlist: {peer}")
 
 # 2. Every rendered Pod must be covered by both Ingress and Egress policies in its namespace:
 # selector_matches(sel, labels): True if sel is {} or absent; else all matchLabels match
@@ -164,17 +204,17 @@ for pod in pods:
     FAIL(f"Pod {pod.metadata.name} has no Egress NetworkPolicy")
 ```
 
-Note: the `0.0.0.0/0` egress rule allows the v1 TCP 443 internet egress pattern used by `orchestrator`, `specialist`, and `mcp-gateway` (which sets `ports: [TCP/443]` and excludes all 4 private/link-local CIDRs) while rejecting unrestricted `0.0.0.0/0` egress.
-
-An ingress `from` or egress `to` peer with a present but empty `namespaceSelector` (selecting every namespace) fails, regardless of its `podSelector` or the rule's ports. A peer with `podSelector: {}` and no `namespaceSelector` selects only pods in its own namespace under Kubernetes semantics and is allowed, as is `podSelector: {}` at the top level of a policy.
-
 Required test cases in CI (acceptance criteria):
 1. **Uncovered pod fails:** overlay with two Deployments where a NetworkPolicy selects only one.
 2. **Allow-all `[{}]` fails:** overlay with `ingress: [{}]` or `egress: [{}]`.
-3. **Unrestricted `0.0.0.0/0` egress fails:** overlay with `ipBlock: {cidr: 0.0.0.0/0}` missing `ports` or missing `except`.
+3. **Unrestricted `0.0.0.0/0` egress fails:** overlay with egress `ipBlock: {cidr: 0.0.0.0/0}` missing `ports` or missing `except`.
 4. **Missing `Egress` fails:** overlay whose NetworkPolicy has `policyTypes: [Ingress]` only.
 5. **Covered pod passes:** overlay with default-deny (`podSelector: {}`, `policyTypes: [Ingress, Egress]`) or matching `podSelector` plus valid v1 443 `0.0.0.0/0` egress. An ingress peer `{podSelector: {}}` with no `namespaceSelector` also passes.
 6. **Empty `namespaceSelector` fails:** overlay with an ingress `from` peer or an egress `to` peer of `{namespaceSelector: {}}`, checked alone, with `podSelector: {}`, and with a `podSelector` that has labels.
+7. **Ingress `0.0.0.0/0` fails:** overlay with an ingress peer `{ipBlock: {cidr: 0.0.0.0/0}}`, checked alone and with the four private/link-local exclusions and TCP 443.
+8. **`namespaceSelector` `matchExpressions` fails:** overlay with an ingress or egress peer `{namespaceSelector: {matchExpressions: [{key: kubernetes.io/metadata.name, operator: Exists}]}}`.
+9. **Split `/1` CIDR fails:** overlay with peers `{ipBlock: {cidr: 0.0.0.0/1}}` and `{ipBlock: {cidr: 128.0.0.0/1}}`, checked on ingress and egress. This covers the Architect addition of a minimum `/8` prefix.
+10. **Template DNS and OTel peers pass:** overlay with egress to `{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}` on UDP/TCP 53 and to `{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}, podSelector: {matchLabels: {app.kubernetes.io/name: otel-collector-cluster-collector}}}` on TCP 4317.
 
 ## ResourceQuota and LimitRange
 
@@ -233,7 +273,7 @@ Order, one gitops PR each, all in place:
 3. **Relabel namespaces:** change `clusters/aks-eastus2-01/dev/namespaces/*.yaml` and `_template.yaml.example` from `workloads` to `agents`, update the stale `workloads` comment in `workloads/_template/base/deployment.yaml:28`, and extend `scripts/validate-applications.py` to verify namespace domain labels match `domain.json`.
    - *Invariant check:* live namespaces = `{agents}`; Temporal allows `{workloads, agents}`. No 7233 drop occurs because Temporal already synced `agents` in step 1.
 4. **Move `dev-namespaces` and add quotas:** move `dev-namespaces` to `project: domain-namespaces` (omitting `destination.namespace`), add `clusters/aks-eastus2-01/dev/namespaces/kustomization.yaml` and the 6 `*-dev-quota.yaml` manifests, and extend `validate-applications.py` to accept the omitted destination namespace, require a quota per workload namespace, and validate manifest `metadata.namespace` against AppProject destinations. Quota values exceed current usage, so no pod is rejected.
-5. **Template NetworkPolicy and CI guard:** add `workloads/_template/base/networkpolicy.yaml` and the pod-coverage + no-allow-all guard in `scripts/check-gator.py` with negative/positive tests. The 6 agents already have policies, so nothing changes for them.
+5. **Template NetworkPolicy and CI guard:** add `workloads/_template/base/networkpolicy.yaml` and the pod-coverage + peer-allowlist guard in `scripts/check-gator.py` with negative/positive tests. The 6 agents already have policies, so nothing changes for them.
 6. **Retire legacy `apps` and `workloads`:** remove `spudossity.io/domain: workloads` from `apps/temporal/base/networkpolicy.yaml`, delete `clusters/aks-eastus2-01/platform/projects/apps.yaml`, and drop the legacy `apps` branch from `scripts/validate-applications.py`.
    - *Invariant check:* live namespaces = `{agents}`; Temporal allows `{agents}`.
 
@@ -254,7 +294,7 @@ Lead Engineer files these after this design merges. One issue, one repo, one PR.
 | 3 | gitops | Switch `dev-workloads` to `agents` project with `domain.json` | `dev/apps/workloads.yaml`, `workloads/*/domain.json`, `scripts/validate-applications.py` | validator fails if an app's ApplicationSet project differs from its `domain.json` or a domain project lists another domain's namespace; all 6 Applications render under `agents` | 2 | Claude builder |
 | 4 | gitops | Relabel namespaces to `agents` and update template comment | `dev/namespaces/*.yaml`, `dev/namespaces/_template.yaml.example`, `workloads/_template/base/deployment.yaml`, `scripts/validate-applications.py` | validator fails if any namespace domain label differs from `domain.json`; all 6 namespaces carry `spudossity.io/domain: agents` | 3 | Claude builder |
 | 5 | gitops | Move `dev-namespaces` to `domain-namespaces` and add per-namespace quotas | `dev/apps/namespaces.yaml`, `dev/namespaces/kustomization.yaml`, `dev/namespaces/*-dev-quota.yaml`, `scripts/validate-applications.py` | `kubectl kustomize clusters/aks-eastus2-01/dev/namespaces` succeeds in CI; validator fails if a workload namespace has no quota; CI runs two named tests: `test_omitted_destination_namespace_permitted_resources_pass` (omitted `destination.namespace`, all resources in permitted namespaces: passes) and `test_omitted_destination_namespace_nonpermitted_resource_fails` (one resource in a non-permitted namespace: fails) | 4 | Claude builder |
-| 6 | gitops | Template default-deny NetworkPolicy and `check-gator.py` guard | `workloads/_template/base/networkpolicy.yaml`, `workloads/_template/base/kustomization.yaml`, `scripts/check-gator.py` | CI runs and passes all 6 guard test cases: uncovered pod fails, `[{}]` fails, unrestricted `0.0.0.0/0` egress fails, missing `Egress` fails, covered pod with valid v1 443 egress passes, empty `namespaceSelector: {}` fails on ingress and egress | 4 | Claude builder |
+| 6 | gitops | Template default-deny NetworkPolicy and `check-gator.py` guard | `workloads/_template/base/networkpolicy.yaml`, `workloads/_template/base/kustomization.yaml`, `scripts/check-gator.py` | CI runs and passes all 10 guard test cases: uncovered pod fails, `[{}]` fails, unrestricted `0.0.0.0/0` egress fails, missing `Egress` fails, covered pod with valid v1 443 egress passes, empty `namespaceSelector: {}` fails on ingress and egress, ingress `0.0.0.0/0` fails, `namespaceSelector` `matchExpressions` `Exists` fails, split `/1` CIDR fails, template DNS and OTel peers pass | 4 | Claude builder |
 | 7 | gitops | Retire `apps` project and `workloads` label value | `platform/projects/apps.yaml`, `apps/temporal/base/networkpolicy.yaml`, `scripts/validate-applications.py` | validator passes with no `apps` project; `git grep 'spudossity.io/domain: workloads'` returns 0 matches | 3, 4, 5, 6 | Claude builder |
 | 8 | docs | Overview: document domain boundaries | `architecture/overview.md` | docs CI passes; overview covers: (1) domain model (`spudossity.io/domain`, `domain.json`, per-domain AppProject, `domain-namespaces` quota ownership), (2) how to onboard a new domain, (3) NetworkPolicy baseline and `check-gator.py` guard, (4) per-namespace quota/LimitRange defaults, (5) link to ADR 0003 | 7 | Claude builder |
 
@@ -286,7 +326,7 @@ See migration. Each step is one revertible PR.
 ## Verification plan
 
 - CI validator checks listed in the sub-issue table.
-- Negative fixtures: wrong project, missing domain label, missing quota, unpermitted manifest namespace, uncovered pod, allow-all `[{}]`, empty `namespaceSelector: {}`, unrestricted `0.0.0.0/0` egress, missing `Egress` policyType.
+- Negative fixtures: wrong project, missing domain label, missing quota, unpermitted manifest namespace, uncovered pod, rule with no peers, empty `namespaceSelector: {}`, `namespaceSelector` with `matchExpressions`, ingress `0.0.0.0/0`, unrestricted `0.0.0.0/0` egress, split `/1` CIDR, missing `Egress` policyType.
 - Live checks listed under migration verification.
 
 ## Open questions
