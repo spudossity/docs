@@ -81,7 +81,7 @@ bootstrap/argocd/
 clusters/aks-eastus2-01/     # Region-numbered AKS cluster key (platform add-ons decoupled from workload envs)
 ├── root-app.yaml            # Root app-of-apps syncing */apps/*.yaml recursively
 ├── platform/
-│   ├── projects/            # AppProjects (platform, apps, default)
+│   ├── projects/            # AppProjects (platform, agents, domain-namespaces, default)
 │   └── apps/                # Env-free platform Applications (argocd, argocd-network-policy, projects, gatekeeper*, cert-manager, external-secrets*, otel-*, temporal, renovate)
 └── dev/
     ├── namespaces/          # Workload namespaces (<app>-dev: agent-registry, cluster-meta, mcp-gateway, orchestrator, specialist)
@@ -111,7 +111,7 @@ scripts/
     - `azure-kv-platform` → `https://kv-spudossity-shared.vault.azure.net/` via `external-secrets/eso-platform`; usable from `argocd`, `cert-manager`, `gatekeeper-system`, `observability`, `opentelemetry-operator-system`, `renovate`.
     - `azure-kv-dev` → `https://kv-spudossity-dev.vault.azure.net/` via `external-secrets/eso-dev`; usable from namespaces matching `.*-dev$`.
   - Current `ExternalSecret`s: `renovate/renovate-github-app` (Renovate GitHub App credentials) from `azure-kv-platform`.
-- **Temporal dev server (`spudossity/gitops#96`, `#106`, wave `3`):** Single-replica `temporalio/temporal:1.11.0` `server start-dev` `Deployment` (`Recreate`) in `temporal`, `ClusterIP` on `7233` (gRPC), `8233` (Web UI), `9090` (metrics). The dev server registers the `Keyword` Search Attributes `AgentName`, `UserId`, `SessionId`, `ParentTaskId`, and `SkillId` declaratively through repeated `--search-attribute=<Name>=Keyword` args (`spudossity/gitops#134`, PR `#135`), so they are re-registered on every pod restart of the in-memory server. No volumes; state does not survive a restart. Ingress `NetworkPolicy` allows gRPC from namespaces labeled `spudossity.io/domain: workloads` and same-namespace pods, and metrics from `otel-collector-cluster-collector` in `observability`. `scripts/dev-access.sh` port-forwards Argo CD (`8080`) and Temporal UI (`8233`); `workloads/_template` carries a commented opt-in `TEMPORAL_ADDRESS=temporal.temporal.svc.cluster.local:7233`.
+- **Temporal dev server (`spudossity/gitops#96`, `#106`, wave `3`):** Single-replica `temporalio/temporal:1.11.0` `server start-dev` `Deployment` (`Recreate`) in `temporal`, `ClusterIP` on `7233` (gRPC), `8233` (Web UI), `9090` (metrics). The dev server registers the `Keyword` Search Attributes `AgentName`, `UserId`, `SessionId`, `ParentTaskId`, and `SkillId` declaratively through repeated `--search-attribute=<Name>=Keyword` args (`spudossity/gitops#134`, PR `#135`), so they are re-registered on every pod restart of the in-memory server. No volumes; state does not survive a restart. Ingress `NetworkPolicy` allows gRPC from namespaces labeled `spudossity.io/domain: agents` and same-namespace pods, and metrics from `otel-collector-cluster-collector` in `observability`. `scripts/dev-access.sh` port-forwards Argo CD (`8080`) and Temporal UI (`8233`); `workloads/_template` carries a commented opt-in `TEMPORAL_ADDRESS=temporal.temporal.svc.cluster.local:7233`.
 - **Self-hosted Renovate (`spudossity/gitops#112`, wave `3`):** Stateless `CronJob` `renovate` in namespace `renovate`, schedule `0 */6 * * *`, `concurrencyPolicy: Forbid`, 30-minute deadline, `renovate:45.48.4`, all state in `emptyDir`, default-deny ingress. Pod uses ServiceAccount `renovate` with Workload Identity (`id-renovate-dev`). `run.mjs` mints a GitHub App installation token (credentials from `ExternalSecret` `renovate-github-app`) and an ACR token via the federated identity, passes both in memory, then runs Renovate. `config.js`: autodiscover `spudossity/*`, inherit `spudossity/.github` `default.json` (`inheritConfigStrict`), no onboarding PRs.
   - Org preset `spudossity/.github/default.json` (`.github#16`, `#19`, `#20`): `config:recommended`, GitHub Actions digest pinning, `minimumReleaseAge: 3 days`, dependency dashboard, `*.upstream` and `workloads/_template/**` ignored, custom regex manager for `mirror/images.yaml` source/target pairs, weekly grouped non-major GitHub Actions PRs, grouped `spudossity/actions` PRs. First-party images under `crspudossity.azurecr.io/{apps,agents,tools}/` skip the release-age gate, and their bumps in `workloads/*/overlays/*/dev/**` and `clusters/*/dev/**` automerge once required checks pass. `spudossity/gitops/renovate.json` extends the preset and maps ACR mirror paths back to upstream registries.
 - **Observability stack (`spudossity/gitops#3`, PRs `#54` & `#62`, sync waves `1`–`4`):**
@@ -140,6 +140,54 @@ scripts/
     - `specialist`: `automountServiceAccountToken: false`, plus a projected ServiceAccount token (`audience: mcp-gateway`, `expirationSeconds: 3600`) at `/var/run/secrets/spudossity/mcp-token/token`, read through `MCP_TOKEN_PATH`.
     - **Kubernetes API egress:** `agent-registry` and `mcp-gateway` `NetworkPolicy` objects select both `Ingress` and `Egress`, so unlisted egress is denied. Each adds a namespaced `CiliumNetworkPolicy` (`agent-registry-kube-apiserver`, `mcp-gateway-kube-apiserver`) allowing egress `toEntities: [kube-apiserver]` on TCP `443`.
     - All five dev overlays (`agent-registry`, `cluster-meta`, `mcp-gateway`, `orchestrator`, `specialist`) pin the SemVer tag `:0.1.0`.
+
+## Domain Boundaries
+
+A domain is a named boundary for a group of workloads. Rationale, rejected options and migration order: [domain-boundaries design](designs/domain-boundaries.md). This section is the short operating view of what `spudossity/gitops` enforces.
+
+### Domain model
+
+- **Label:** every workload namespace `<app>-<env>` carries `spudossity.io/domain: <domain>`. The Namespace is the source of truth because NetworkPolicy `namespaceSelector` reads namespace labels. All 6 dev namespaces carry `agents`; the `workloads` value and the `apps` AppProject are retired.
+- **Declaration:** each `workloads/<app>/domain.json` (`{"domain": "agents"}`) names the app's domain. Domain and env are independent: one namespace per app per env, same label across envs.
+- **AppProjects:** `platform` (add-ons), `agents` (the 6 agent workloads), `domain-namespaces` (namespace and quota ownership, below) and `default`. A domain's project is named after the domain, and one ApplicationSet per domain lists its overlay paths explicitly.
+- **Domain project rules**, enforced in CI by `scripts/validate-applications.py`:
+  - `sourceRepos` is the gitops repo only. Destinations are the in-cluster server with explicit namespaces: no globs, no platform namespaces.
+  - `clusterResourceWhitelist` is pinned per project in `DOMAIN_CLUSTER_RESOURCES`: `agents` has none, `domain-namespaces` has only `Namespace`. An AppProject missing from that map fails CI.
+  - `agents` blacklists `ResourceQuota` and `LimitRange` (workloads cannot edit their own quota) and Gateway API kinds except `HTTPRoute`.
+  - The ApplicationSet project and the namespace label must equal `domain.json`, and each namespace must be a destination of its own domain project only.
+- **Quota ownership:** `domain-namespaces` is a small admin project that owns `Namespace`, `ResourceQuota` and `LimitRange` for workload namespaces. `Application/dev-namespaces` renders `clusters/aks-eastus2-01/dev/namespaces/` with kustomize. Argo CD rejects an empty destination namespace, so the Application sets an anchor `destination.namespace: agent-registry-dev`, and the validator checks every rendered resource's `metadata.namespace` against the project's destinations (design [addendum](designs/domain-boundaries.md#addendum-2027-01-01)).
+
+### Onboarding a new domain
+
+1. Add an AppProject under `clusters/aks-eastus2-01/platform/projects/`, modeled on `agents.yaml`, with explicit destinations and the `ResourceQuota`/`LimitRange` blacklist.
+2. Add the project to `DOMAIN_CLUSTER_RESOURCES` in `scripts/validate-applications.py`.
+3. Add the domain's namespaces to `clusters/aks-eastus2-01/dev/namespaces/` with the domain label, plus one `*-quota.yaml` per namespace, all listed in that directory's `kustomization.yaml`. Add each namespace to the `domain-namespaces` destinations and to the new project's destinations.
+4. Add `workloads/<app>/domain.json` for each workload, and one ApplicationSet for the domain with `spec.project` and `spudossity.io/domain` set to it.
+5. Add the new domain's peers to any shared-service NetworkPolicy, such as Temporal. Temporal port 7233 allows only the `agents` domain and its own namespace, so nothing else reaches it by default.
+
+### NetworkPolicy baseline and guard
+
+- **Baseline:** `workloads/_template/base/networkpolicy.yaml` is `default-deny` (`podSelector: {}`, Ingress and Egress) with egress to DNS in `kube-system`, the cluster OTel collector on TCP 4317, and TCP 443 to the internet with private ranges excluded. Temporal, MCP and A2A egress are opt-in per workload, with named peers. Cross-domain traffic is denied because no allowed peer is in another domain; do not add a domain-wide allow.
+- **Guard:** `scripts/check-gator.py` renders every workload overlay in CI and fails when:
+  - a pod lacks a matching `NetworkPolicy` for both Ingress and Egress (a `CiliumNetworkPolicy` never counts as coverage);
+  - a rule has no peers, an empty rule or empty selector (`{}`), a `matchExpressions` namespace selector, unrestricted `0.0.0.0/0` egress, or any ingress `0.0.0.0/0`;
+  - a `CiliumClusterwideNetworkPolicy` exists, or a `CiliumNetworkPolicy` is anything but kube-apiserver egress on TCP 443 (an empty `specs` fails).
+- **Private endpoints:** the internet rule excludes RFC1918, so a workload using one adds an explicit `ipBlock` for that subnet CIDR in its own policy.
+
+### Quota and LimitRange defaults
+
+Each workload namespace needs exactly one `ResourceQuota` and one `LimitRange`, with no duplicates and no `requests.storage`. Defaults for `agents`, sized for one rolling-update surge pod:
+
+| Object | Values |
+| --- | --- |
+| `ResourceQuota` | `requests.cpu: 250m`, `requests.memory: 512Mi`, `limits.cpu: 1`, `limits.memory: 1Gi`, `pods: 4` |
+| `LimitRange` (container) | default request `50m`/`64Mi`, default limit `250m`/`256Mi` |
+
+To override, edit that namespace's own `*-quota.yaml`; there is no shared patch layer. An undersized quota shows as Pending pods with `FailedCreate` events.
+
+### Stateful domains
+
+The cluster stays stateless. A domain that needs durable state uses an external managed database, and `block-persistent-disks` gets no exception: [ADR 0003](decisions/0003-stateful-domains.md) (Proposed).
 
 ## Agent Framework (`spudossity/agent-framework`)
 
