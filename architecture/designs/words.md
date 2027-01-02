@@ -92,7 +92,6 @@ export type Word = readonly [Letter, Letter, Letter, Letter, Letter];
 export type Mark = "correct" | "present" | "absent";
 export type Marks = readonly [Mark, Mark, Mark, Mark, Mark];
 export type WordId = string & { readonly __brand: "WordId" };
-export type GuessCount = 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface AnswerEntry { readonly id: string; readonly word: string }
 
@@ -114,27 +113,26 @@ export type SubmitResult =
 
 export function submit(state: GameState, input: string, answer: Word, valid: ReadonlySet<string>): SubmitResult;
 
-type Completion =
-  | { readonly result: "won"; readonly guesses: GuessCount }
-  | { readonly result: "lost"; readonly guesses: 6 };
-
-export type PlayedEntry = Completion & {
-  readonly firstPlayedAt: string; // ISO 8601
-  readonly lastPlayedAt: string;  // ISO 8601
-  readonly playCount: number;     // completed attempts, >= 1
+export type Attempt = {
+  readonly result: "won" | "lost";
+  readonly guesses: 1 | 2 | 3 | 4 | 5 | 6 | null; // null when lost
+  readonly startedAt: string;  // ISO 8601
+  readonly finishedAt: string; // ISO 8601
+  readonly label?: string;
 };
+export interface PlayedEntry {
+  readonly attempts: readonly [Attempt, ...Attempt[]]; // [0] is the first attempt; at most 50
+}
 // words:progress
 export interface WordsProgressV1 {
   readonly schemaVersion: 1;
   readonly played: Readonly<Record<string, PlayedEntry>>;
 }
-// words:game:<id>
+// words:game:<id>: the single in-progress attempt for this word
 export interface WordsGameV1 {
   readonly schemaVersion: 1;
-  readonly id: WordId;
-  readonly state: GameState;
-  readonly draft: readonly Letter[]; // 0–5 letters while playing; empty after finishing
-  readonly previousPlayCount: number; // completed attempts before this attempt
+  readonly startedAt: string; // ISO 8601
+  readonly guesses: readonly string[];
 }
 // words:settings
 export interface WordsSettingsV1 {
@@ -158,9 +156,13 @@ JSON stores each word and guess as a five-character lowercase string; the loader
 
 ### Selection and replays
 
-Unlimited mode. **Play** and **Next word** choose uniformly at random among answers with no entry in `words:progress`. If the chosen answer has an unfinished saved game, resume it. Once every answer has been completed at least once, choose the least recently played answer by `lastPlayedAt`; break ties by the lowest numeric id. In both cases exclude the current word when another word exists. A word counts as played only when finished. If the least recently played word has an unfinished replay, resume that replay.
+Unlimited mode. **Play** and **Next word** choose uniformly at random among answers with no entry in `words:progress`. If the chosen answer has an unfinished saved game, resume it. Once every answer has been completed at least once, choose the least recently played answer by derived `lastPlayedAt` (`attempts[attempts.length − 1].finishedAt`); break ties by the lowest numeric id. In both cases exclude the current word when another word exists. A word counts as played only when finished. If the least recently played word has an unfinished replay, resume that replay.
 
-Opening a finished word by id shows its saved result with **Replay**. Replay starts a new attempt. An unfinished replay resumes when the id is reopened.
+Two people can play the same word on one device and compare their attempts. A finished word's result screen shows **Play again**. Clicking **Play again**, or entering a played word in Play by ID, starts a fresh board with the same answer and resets the keyboard marks. At most one attempt per word can be in progress: opening that word again, through Play by ID, its URL or a reload, resumes the existing attempt. Opening or reloading `/games/words/#/play/<id>` when no attempt is in progress starts a new attempt.
+
+While any attempt is in progress, its history shows only previous attempt numbers, labels and guess counts. Remove the previous grid, keyboard marks and answer from the page, including hidden elements and accessibility labels. Reveal the answer only when the current attempt ends.
+
+Each retained attempt has an optional **"Who played?"** text input on the result screen, editable afterwards. Trim the label, keep at most 12 characters, omit an empty label, and render labels as plain text with `textContent`. The result screen and the replay view list attempts oldest first, for example **#1 Dad 4, #2 Cam X**, where X means a loss. Keep the first attempt and the latest 49, dropping the oldest non-first attempt when a 51st is added.
 
 ### Scoring and state
 
@@ -174,14 +176,15 @@ A game allows six guesses. An exact match wins immediately. Six submitted guesse
 
 ### Storage and statistics
 
-Follow `games/sudoku/src/storage.ts`: all keys use the `words:` prefix, and corrupt or newer records are read-only. Missing progress means no games; missing settings means `colorblind: false`. Save every letter change and submitted guess immediately, and again on `games:before-update`.
+Follow `games/sudoku/src/storage.ts`: all keys use the `words:` prefix, and corrupt or newer records are read-only. Missing progress means no games; missing settings means `colorblind: false`. Storage is new at `schemaVersion: 1` and needs no migration. Save when an attempt starts and after every submitted guess, and again on `games:before-update`. Unsubmitted letters stay in memory only.
 
-When an attempt finishes, write its finished `words:game:<id>` first, then update `words:progress`. The saved game's `previousPlayCount` makes recovery idempotent: if a finished saved game has `previousPlayCount` equal to the current progress count (0 if absent), apply it to progress during Words startup, checking every saved game; if the progress count is greater, it was already applied. The first completion stores the result and guess count and sets `playCount: 1`. Later completions preserve `result`, `guesses` and `firstPlayedAt`, update `lastPlayedAt`, and increment `playCount`.
+When an attempt finishes, append its `Attempt` to `words:progress.played[id].attempts`, then remove `words:game:<id>`. If writing progress fails, keep the in-progress game so the completion can be retried. At startup, if a `words:game:<id>` has the same `startedAt` as an attempt already recorded for that word, remove that stale in-progress game instead of recording it again. Derive `firstPlayedAt = attempts[0].finishedAt` and `lastPlayedAt = attempts[attempts.length − 1].finishedAt`.
 
 Derive statistics; do not store them:
 - Played = number of entries in `words:progress.played`. Win % = first-attempt wins / played, or 0 when played is 0.
 - Guess distribution counts first-attempt wins for 1 through 6 guesses.
 - Streaks use consecutive first-attempt wins ordered by `firstPlayedAt`; equal timestamps are ordered by numeric id. A loss resets the streak. Current streak is the trailing run of wins; max streak is the longest run.
+- Only `attempts[0]` of each word counts toward these statistics. A word is solved if `attempts[0].result === "won"`. If the first attempt was lost and a later attempt won, show **"Solved on replay"** as an informational badge on the result screen only; it does not count as a solve.
 - Replays and unfinished games do not change these statistics.
 
 Removing Words follows games.md Removal (a); `purgeRemovedGames` in `hub/src/hub.ts` deletes the `words:` prefix.
@@ -231,8 +234,8 @@ The UI JavaScript, CSS, icon and HTML do not exist yet, so their final bytes are
 
 | Row | Repo / PR | Scope | Depends on |
 | --- | --- | --- | --- |
-| r1 | games, one PR | Word-list generation script and lists, ids, snapshot, scoring, parsing, state, storage and statistics, with unit tests (W1–W9) | — |
-| r2 | games, one PR | UI, hub entry and played count, routes, service-worker precache and e2e including offline (W10–W19) | r1 |
+| r1 | games, one PR | Word-list generation script and lists, ids, snapshot, scoring, parsing, state, attempt history, replay storage, labels and statistics, with unit tests (W1–W9, W20, W22–W23, W26 unit test, W27) | — |
+| r2 | games, one PR | UI, history and replay view, hub entry and played count, routes, service-worker precache and e2e including offline (W10–W19, W21, W24–W25, W26 e2e, W28–W29) | r1 |
 
 `checkCatalogFolders` in `hub/src/catalog.ts` fails the build when `games/words/` exists without a catalog entry. Keep that check and stack the PRs: r1 targets `main` and stays open; r2 branches from r1 and targets the r1 branch. So that r1 also builds, r1 adds the final catalog entry and a minimal `games/words/index.html` shell; r2 replaces the shell with the full UI and connects the hub count. Lead Engineer merges r2 into the r1 branch, then merges the combined r1 branch into `main` after the combined CI passes. Only the combined change is released. Do not merge or release r1 by itself into `main`.
 
@@ -248,9 +251,9 @@ All paths are in `spudossity/games`. Unit tests are Vitest; e2e tests are Playwr
 | W4 | Scoring marks all exact positional matches first, then matches remaining letters left to right against the answer letters not consumed by exact matches. Expected arguments are `score(guess, answer)`; C = correct, P = present, A = absent. `paper` / `apple` → `[P,P,C,P,A]`; `eerie` / `crane` → `[A,A,P,A,C]`; `apple` / `apple` → `[C,C,C,C,C]`; `babes` / `abbey` → `[P,P,C,C,A]`; `eerie` / `level` → `[P,C,A,A,A]`. | `games/words/tests/game.test.ts`: `W4 score duplicate letters in two passes` |
 | W5 | A new game is `playing` with no guesses. Submitting the answer wins immediately. Six valid nonmatching guesses lose. Submitting `app`, an unknown five-letter string `zzzzz`, or a six-letter string returns an error and leaves state unchanged. Submitting after a win or loss leaves state unchanged. | `games/words/tests/game.test.ts`: `W5 game state and invalid guesses` |
 | W6 | Next-word selection chooses only among answers absent from completed progress, excluding the current word if another exists. A fixed random source controls the test. When all answers have been completed, it chooses the earliest `lastPlayedAt`, breaking ties by lowest numeric id. There is no daily mode or hard mode. | `games/words/tests/bank.test.ts`: `W6 next word selection` |
-| W7 | Storage writes `words:progress` as `{schemaVersion:1, played:{...}}`. A first win in 3 guesses stores `{result:"won", guesses:3, firstPlayedAt, lastPlayedAt, playCount:1}`; a first loss stores result `lost` and guesses `6`. Finishing a replay preserves the first result, guesses and `firstPlayedAt`, updates `lastPlayedAt`, and increments `playCount` by one. Reloading the same finished game does not increment it again. If the finished game was saved but the progress write failed, the next startup records that completion exactly once. Corrupt or newer-version records are not overwritten. | `games/words/tests/storage.test.ts`: `W7 progress and replay persistence` |
+| W7 | Storage uses schema version 1 and writes `words:progress` as `{schemaVersion:1, played:{...}}`, where each played word is `{attempts:[...]}` and each attempt has `result`, `guesses`, `startedAt`, `finishedAt` and optional `label`. Finishing a word stores its first attempt and removes `words:game:<id>`. Finishing a replay appends another attempt and leaves `attempts[0]` unchanged. Derived first-played and last-played times are the `finishedAt` of the first and last attempts respectively. If writing progress fails, the in-progress game remains available and no attempt is lost. If progress was written but the app stopped before removing the in-progress game, the next startup removes that game without recording a duplicate. Corrupt or newer-version records are not overwritten. | `games/words/tests/storage.test.ts`: `W7 progress and replay persistence` |
 | W8 | Statistics are derived from `words:progress` and never stored separately. Empty progress gives played 0, win rate 0, current streak 0, max streak 0 and six zero distribution buckets. First plays ordered by `firstPlayedAt` of won in 3, won in 4, lost, won in 3 give played 4, win rate 75%, current streak 1, max streak 2, and distribution 1:0, 2:0, 3:2, 4:1, 5:0, 6:0. Replaying the first word and losing does not change these statistics. | `games/words/tests/storage.test.ts`: `W8 derived statistics` |
-| W9 | Every edit saves the current game under `words:game:<id>`, including submitted guesses and unsubmitted letters, with `schemaVersion:1`. Settings default to `{schemaVersion:1,colorblind:false}` under `words:settings`. Reading saved games and settings returns the saved values. The `games:before-update` event saves the current game. After submitting one guess and typing two letters, reloading restores the same id, submitted guess and two letters. Accepting an update to a newer release of the app preserves that unfinished game, completed progress, statistics and colorblind setting, including after the app goes offline again. The update test serves two builds of the actual Words game from one origin with different versions. | `games/words/tests/storage.test.ts`: `W9 saved game and settings`; `e2e/words.spec.ts`: `W9 persistence across reload and app update` |
+| W9 | Starting an attempt and every submitted guess save `words:game:<id>` as `{schemaVersion:1, startedAt, guesses: string[]}`, containing only the in-progress attempt. Settings default to `{schemaVersion:1,colorblind:false}` under `words:settings`. Reading saved games and settings returns the saved values. The `games:before-update` event saves the current game. After submitting one guess, reloading restores the same id and submitted guess. Accepting an update to a newer release of the app preserves that unfinished game, completed progress, statistics and colorblind setting, including after the app goes offline again. The update test serves two builds of the actual Words game from one origin with different versions. | `games/words/tests/storage.test.ts`: `W9 saved game and settings`; `e2e/words.spec.ts`: `W9 persistence across reload and app update` |
 | W10 | The hub at `/games/` shows a **Words** tile linking to `/games/words/`, displaying the number of distinct completed words, starting at `0 played` and showing `1 played` after one completed word. The game and hub show no "Wordle" text, and neither route nor storage keys use that name. The Words footer shows the running app version in the element with id `version` and links to the license notices. | `e2e/words.spec.ts`: `W10 hub entry and naming` |
 | W11 | Opening `/games/words/#/play/W-0001` directly shows that id and its 6×5 grid. The id is also visible on the result screen after winning or losing. Entering `w-0002` in Play by ID opens `/games/words/#/play/W-0002`. Entering `W-9999` shows an inline error next to the input and leaves the current game unchanged. An invalid direct play URL shows an error and a link to Words home. | `e2e/words.spec.ts`: `W11 play by id and routing` |
 | W12 | Both the on-screen QWERTY keyboard and the physical keyboard can enter letters, delete with Backspace and submit with Enter. Each keyboard key displays the best mark for that letter, with correct taking precedence over present and present over absent. Typing letters, Enter and Backspace while the Play by ID input is focused affects only that input. Ctrl, Meta and Alt shortcuts do not add letters. | `e2e/words.spec.ts`: `W12 on-screen and physical keyboard` |
@@ -261,3 +264,13 @@ All paths are in `spudossity/games`. Unit tests are Vitest; e2e tests are Playwr
 | W17 | The build emits `/games/words/index.html`, the Words icon, license notices, JavaScript, CSS and both word-list files, and the service worker precache list contains every one of them plus `/games/words/`. The snapshot and generator are absent from `dist`. `/games/words/licenses.txt` contains the SCOWL and ENABLE notices. | `tests/words-build.test.ts`: `W17 words files are precached` |
 | W18 | Visit only `/games/` online, wait until the service worker controls the page and offline installation is complete, then switch the browser context offline to simulate airplane mode. Open Words from the hub, start a new game and finish it, open another word by id and play it, view statistics, and reload `/games/words/#/play/W-0001` successfully. All actions work without ever opening Words online. | `e2e/words.spec.ts`: `W18 fully offline after first install` |
 | W19 | Words pages and played games produce no CSP violations under `default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'`. Built HTML contains no inline scripts. The game loads its two word lists as separate same-origin JSON files. No request goes to another origin, and no game request is made while entering or submitting guesses or opening statistics. | `e2e/words.spec.ts`: `W19 CSP and no runtime network` |
+| W20 | **r1.** For a word whose answer is `apple`, finish one attempt and start a replay. The new in-progress record under `words:game:<id>` has a new `startedAt` and `guesses: []`, and the same word id still maps to `apple`. Requesting another replay while that attempt is in progress returns the existing attempt unchanged, so only one `words:game:<id>` exists. | `games/words/tests/storage.test.ts`: `W20 replay starts a fresh attempt` |
+| W21 | **r2.** Finish `W-0001`. Its result screen shows **Play again**; clicking it shows an empty 6×5 grid and an uncolored keyboard for `W-0001`. Finish that replay, then enter `W-0001` in Play by ID: another empty board for the same word opens. Submit a guess, leave for Words home, and enter `W-0001` again: the unfinished replay resumes with that guess, and storage still contains only one `words:game:W-0001`. | `e2e/words.spec.ts`: `W21 play again and play by id` |
+| W22 | **r1.** Finish a first attempt by winning in 3 guesses, a replay by losing after 6 guesses, and another replay by winning in 5 guesses. `words:progress.played[id].attempts` contains three appended attempts in that order: `won` with `guesses: 3`, `lost` with `guesses: null`, and `won` with `guesses: 5`. Each stores the ISO `startedAt` of its in-progress attempt and its ISO completion time as `finishedAt`. After each completion, `words:game:<id>` is removed. | `games/words/tests/storage.test.ts`: `W22 append completed attempts` |
+| W23 | **r1.** Statistics use only `attempts[0]` for each word. With one word first won in 3 guesses and another first lost, replay both words, winning one replay and losing another, and repeat with the opposite replay results. Played count, win percentage, current streak, maximum streak, guess distribution and solved status remain identical: 2 played, 50% wins, current streak 0, maximum streak 1, and one win in the 3-guess bucket. Ordering first attempts by `attempts[0].finishedAt` and next-word selection by the last attempt's `finishedAt` are derived without storing those fields. | `games/words/tests/storage.test.ts`: `W23 replays do not change statistics` |
+| W24 | **r2.** Play `W-0001` and win in 4 guesses, labeling the attempt `Dad`. Play again and lose, labeling the attempt `Cam`. The result screen lists **#1 Dad 4, #2 Cam X**, oldest first. Start another replay: the replay view lists the same history in the same order. Finish that replay and edit the first attempt's label on the result screen; the edited label remains after reloading and opening `W-0001`. | `e2e/words.spec.ts`: `W24 attempt history and labels` |
+| W25 | **r2.** Finish a word once by winning and once by losing, using distinct guesses. Start a replay with **Play again**, and in another case start one through Play by ID. During the replay, and after reloading it, the rendered page, hidden elements and accessibility labels contain neither the answer nor any earlier attempt's guess rows, and the keyboard has no marks until the current attempt submits a guess. The history may show attempt numbers, labels and guess counts. Winning or losing the current attempt then reveals the answer. | `e2e/words.spec.ts`: `W25 replay hides previous attempts` |
+| W26 | **r1 and r2.** The result screen has an optional **Who played?** text input for each retained attempt, and an attempt can remain unlabeled. Entering `   <b>Cam</b>XYZ   ` and saving stores `<b>Cam</b>XY`: trim surrounding whitespace, then keep the first 12 characters. The history renders that value literally as text, with no `b` element created. Clearing a label and saving removes the optional `label`. Physical typing in a label input does not enter letters on the game board. | `games/words/tests/storage.test.ts`: `W26 normalize attempt labels`; `e2e/words.spec.ts`: `W26 render attempt labels as text` |
+| W27 | **r1.** Complete 51 attempts for one word, numbering them 1 through 51 in completion order. Stored `attempts` has length 50 and contains attempt 1 followed by attempts 3 through 51 in order: attempt 2, the oldest non-first attempt, was dropped. Completing attempt 52 keeps attempt 1 and attempts 4 through 52. | `games/words/tests/storage.test.ts`: `W27 cap attempt history` |
+| W28 | **r2.** Finish `W-0001`, start a replay, and submit one guess. Reload the page: the same replay resumes with that guess and preserves its `startedAt`. Switch the browser offline after the service worker has installed, submit another guess, and reload again offline. The replay still resumes with both guesses and does not reveal the answer or earlier grids. Finish the replay offline: it is appended to the word's history. | `e2e/words.spec.ts`: `W28 in-progress replay survives reload and offline` |
+| W29 | **r2.** Serve two builds of the actual Words game from one origin with different versions. In the first version, complete a labeled first attempt and a labeled replay for one word, and start another replay with one submitted guess. Accept the update through the existing update banner. In the new version, `words:progress` remains schema version 1 and contains exactly the same attempts and timestamps, statistics are unchanged, and the unfinished replay resumes with its guess and `startedAt`. This also holds after going offline and reloading. | `e2e/words.spec.ts`: `W29 progress survives app update` |
