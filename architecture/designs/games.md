@@ -2,7 +2,7 @@
 
 - **Status:** Accepted (rolled out)
 - **Parent Feature issue:** [spudossity/.github#66](https://github.com/spudossity/.github/issues/66)
-- **Conformance sign-off:** pending
+- **Conformance sign-off:** approved by Architect, 2027-01-02. AC2/AC11/AC15 confirmed by Justin's real-device check; see https://github.com/spudossity/.github/issues/66#issuecomment-8305168365
 - **ADR:** none new. This design reuses [ADR 0002](../decisions/0002-compute-aks-argocd.md) and [ADR 0004](../decisions/0004-ingress-in-cluster-gateway.md).
 
 Labels: **measured** means read from the repo at the SHA named below, from a cited source on 2027-01-01, or from the prototype run named below. **inferred** means reasoned from manifests or docs, not observed live. **guess** means unverified.
