@@ -55,7 +55,7 @@ authorization:
           provider: google-id
           claims:
             - name: email
-              values: ["spudoss@gmail.com", "<qa-test-email>"]
+              values: ["spudoss@gmail.com", "spudossity@gmail.com"]
             - name: email_verified
               values: ["true"]
 ```
@@ -64,9 +64,9 @@ Envoy says a `claim_to_headers` header "is only reserved for jwt claim; any othe
 
 ### Allowlist
 
-The allowlist is one gitops value: the file `apps/gateway/agents-chat/allowlist.yaml`, key `emails`, a comma-separated list. Until QA passes it is `spudoss@gmail.com,<qa-test-email>`. Kustomize replacements cannot split a comma-separated value into a YAML list, and the orchestrator overlay cannot read a file outside its kustomize root. So row 3 copies the same list into the SecurityPolicy email claim `values` and into `AGENT_CHAT_ALLOWED_EMAILS` on the orchestrator, and a CI test fails if either differs from `apps/gateway/agents-chat/allowlist.yaml`. One source of truth, checked rather than generated. Justin supplies the QA email and adds that same account as a test user on the Google OAuth consent screen. If the consent screen is in Testing, Google itself refuses accounts that are not test users; the SecurityPolicy is still the allowlist.
+The allowlist is one gitops value: the file `apps/gateway/agents-chat/allowlist.yaml`, key `emails`, a comma-separated list. Until QA passes it is `spudoss@gmail.com,spudossity@gmail.com`. Kustomize replacements cannot split a comma-separated value into a YAML list, and the orchestrator overlay cannot read a file outside its kustomize root. So row 3 copies the same list into the SecurityPolicy email claim `values` and into `AGENT_CHAT_ALLOWED_EMAILS` on the orchestrator, and a CI test fails if either differs from `apps/gateway/agents-chat/allowlist.yaml`. One source of truth, checked rather than generated. Justin supplies the QA email and adds that same account as a test user on the Google OAuth consent screen. If the consent screen is in Testing, Google itself refuses accounts that are not test users; the SecurityPolicy is still the allowlist.
 
-After QA passes, a follow-up gitops PR changes that one value to `spudoss@gmail.com`. Justin removes the QA account from the Google test users.
+After QA passes, a follow-up gitops PR changes that one value to `spudoss@gmail.com`. Justin removes `spudossity@gmail.com` from the Google test users.
 
 Google's `email_verified` is a boolean. If Envoy compares claim values only as strings and does not match `true`, the rule denies everyone, which fails closed. The gateway row checks this on the cluster. If it does not match, stop and report; do not drop the `email_verified` check.
 
@@ -174,7 +174,7 @@ Revert the gitops rows. The namespace `agents-chat-dev` is `Prune=false`, like `
 | C11 | Signed in as each allowed account, the chat completion response is `text/event-stream` and ends with `data: [DONE]`. Token-by-token generation is not required. | QA browser network panel |
 | C12 | UI isolation: a chat created by `spudoss@gmail.com` is not listed or openable by the QA test account, and a chat created by the QA test account is not listed or openable by `spudoss@gmail.com`. | QA, two browser profiles |
 | C13 | API isolation: from a pod allowed to reach orchestrator port 8081, the same `X-OpenWebUI-Chat-Id` sent once as `spudoss@gmail.com` and once as the QA test email returns only that email's own session. Neither response contains the other account's messages. | QA or integration test |
-| C14 | After the follow-up PR removes the QA test email from `apps/gateway/agents-chat/allowlist.yaml`, signing in with the QA test account is denied, and `spudoss@gmail.com` can still sign in and chat. | QA browser, after that PR |
+| C14 | After the follow-up PR removes `spudossity@gmail.com` from `apps/gateway/agents-chat/allowlist.yaml`, signing in with `spudossity@gmail.com` is denied, and `spudoss@gmail.com` can still sign in and chat. | QA browser, after that PR |
 
 ## Build rows
 
@@ -184,9 +184,9 @@ Revert the gitops rows. The namespace `agents-chat-dev` is `Prune=false`, like `
 | 2 | agent-framework | `src/AgentChat` on orchestrator port 8081, models and chat completions, auth checks against `AGENT_CHAT_ALLOWED_EMAILS`, session mapping, tests C4, C5, C8 | — |
 | 3 | gitops | Second Gateway, EnvoyProxy, hostname, certificate, issuer, SecurityPolicy, allowlist file `apps/gateway/agents-chat/allowlist.yaml`, secret-store namespace, NetworkPolicies, Gatekeeper and check-gator pins | 1 |
 | 4 | gitops | Open WebUI workload, namespace, ApplicationSet path, HTTPRoute, image mirror entry | 2, 3 |
-| 5 | gitops | After QA passes, remove the QA test email from `apps/gateway/agents-chat/allowlist.yaml` and from the two copies that CI checks, leaving only `spudoss@gmail.com` (C14) | 4, QA pass |
+| 5 | gitops | After QA passes, remove `spudossity@gmail.com` from `apps/gateway/agents-chat/allowlist.yaml` and from the two copies that CI checks, leaving only `spudoss@gmail.com` (C14: `spudossity@gmail.com` is denied); Justin then removes `spudossity@gmail.com` from the Google test users | 4, QA pass |
 | 6 | docs | Mark this design accepted after rollout | 5 |
-| Justin | Google Cloud | Remove the QA test account from the OAuth consent screen test users, after row 5 | 5 |
+| Justin | Google Cloud | Remove `spudossity@gmail.com` from the OAuth consent screen test users, after row 5 | 5 |
 | Justin | Google Cloud | Create the OAuth client with the redirect URI and origin above. Add `spudoss@gmail.com` and the one QA test account as consent-screen test users. Store the client id, client secret, `WEBUI_SECRET_KEY` and API key in `kv-spudossity-dev`. Give the QA email to DevOps for the allowlist file. | before 3 syncs |
 
 Each code row is one repo and one PR. Rows 3 and 4 are larger than 15 minutes because of the admission pins; keep them separate anyway, as requested.
@@ -194,4 +194,4 @@ Each code row is one repo and one PR. Rows 3 and 4 are larger than 15 minutes be
 ## Open questions
 
 - Does Envoy match boolean `email_verified` against the string `"true"`? Row 3 checks this. If not, the design needs another claim check before exposure.
-- What is the QA test email? Justin supplies it before row 3. It is not a secret, but it is not chosen in this design.
+- Resolved: the QA test email is `spudossity@gmail.com`.
